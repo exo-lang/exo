@@ -235,7 +235,8 @@ class CamsporkDo(LoopIR_Do):
                 )
                 # fmt: off
                 assert self.is_single_threaded() or initial_qual_tl.get_default_convergent_access(), \
-                    "Non-convergent mutates require conditional b.convergent_flag below & camspork_trace testing."
+                    "Implementation gap: Non-convergent mutates require conditional " \
+                    "b.convergent_flag below and added camspork_trace testing coverage."
                 # fmt: on
                 flags = b.mutate_flag | b.convergent_flag
                 b.SyncEnvAccess(
