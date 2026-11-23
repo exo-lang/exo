@@ -77,16 +77,22 @@ Typical test (tests/cuda/test_camspork_trace.py)
   C-CudaDeviceFunction Fences plus the device-end JoinThreads, and device_task() emits
   the task-end JoinThreads.
 * Access qual-tls come from Exo's qual-tl tables via access_quals(mem, instr_tl); those
-  tables are configuration, not under test. Convergence follows sync_check.py:
-  Assign/Reduce always convergent; expression reads convergent iff one thread executes
-  them; instr args use the initial qual-tl's default (out-of-order ones also take tag=TAG).
+  tables are configuration, not under test. Convergence is trAccessHelper's choice
+  (amspork3 SyncTraceHelpers.tex): Tr-ConvergentTid iff the initial qual-tl is
+  register-class, else Tr-SeparateTid (one access per thread). The register-class
+  predicate is the qual-tl table's get_default_convergent_access(), and access_quals
+  defaults to it (out-of-order qual-tls also take tag=TAG).
+  Tests pass convergent=True only for accesses executed by one thread, where the two
+  rules coincide. (sync_check.py makes every Assign/Reduce convergent, and asserts
+  that a multi-thread one is register-class; plan_camspork_test.md deviation 7.)
 * Windows: access(..., extent=...) applies the access to each element independently.
 * Barriers: alloc_barrier/free_barrier, arrive/await_ by StrElemName (resolved to the
   current allocation).
 * mbarriers: alloc_mbarrier (always a managed ring buffer guarding itself). Unlike other
   barriers, an mbarrier array has its own sync env: arrive/await_ first do a read access
-  of it (cuda_mbarrier_qual; Arrive: non-convergent, every multicast target; Await:
-  convergent, home barrier only), as sync_check.py lowers them.
+  of it (Tr-ArriveParam: every multicast target; Tr-AwaitParam: the home barrier),
+  with q_init = cuda_mbarrier_qual, which is not register-class, so Tr-SeparateTid.
+  (sync_check.py's Await access used to be convergent; plan_camspork_test.md deviation 6.)
 * SMEM data ring buffers: alloc(..., ring=RingGuard(...)) / free(var).
 * Sync statements record trace entries with src = the calling Python line; helpers
   pass depth= so entries point at the mkref line that called them.
@@ -1002,7 +1008,7 @@ class SyncEnvRef:
         targets = [bar] if isinstance(bar, StrElemName) else list(bar)
         n_threads = sum(hi - lo for lo, hi in tids)
         for t in targets:
-            self._mbarrier_access(t, tids, convergent=False)
+            self._mbarrier_access(t, tids)
 
         def fn():
             aw_out = self.barriers.arrive(
@@ -1014,7 +1020,7 @@ class SyncEnvRef:
 
     def await_(self, tids, L2: int, bar: StrElemName, N: int = 0, *, depth=0):
         tids = as_tids(tids)
-        self._mbarrier_access(bar, tids, convergent=True)
+        self._mbarrier_access(bar, tids)
 
         def fn():
             aw_in = [self.barriers.await_(self.alloc_elem(bar), N)]
@@ -1024,12 +1030,17 @@ class SyncEnvRef:
 
         self._traced_sync(SyncStmtKind.AWAIT, tids, fn, depth)
 
-    def _mbarrier_access(self, bar: StrElemName, tids: Tids, convergent: bool):
-        """sync_check.py models Arrive/Await on an mbarrier as a read ("concurrent
-        access is allowed") of the mbarrier array element, before the sync statement."""
+    def _mbarrier_access(self, bar: StrElemName, tids: Tids):
+        """Tr-ArriveParam / Tr-AwaitParam (amspork3 SyncTraceSemantics.tex): the barrier
+        argument is read (trAccessHelper with read) before the Arrive / Await event.
+        q_init = cuda_mbarrier_qual is not register-class: Tr-SeparateTid."""
         if self.live[bar.var] not in self.mbarriers:
             return
-        mb = mbarrier_qual_bit()
+        from .timelines import cuda_mbarrier_qual
+
+        mb = cuda_mbarrier_qual.as_bit()
+        convergent = cuda_mbarrier_qual.get_default_convergent_access()
+        assert not convergent
         self.read(bar, tids, quals=AccessQuals(mb, mb, mb, convergent))
 
     def join_threads(self, tids, *, depth=0):
@@ -1290,8 +1301,9 @@ def write_trace_txt(filename: str, entries: List[TraceEntry], qual_names: List[s
 
 def access_quals(mem, instr_tl, *, convergent: Optional[bool] = None) -> AccessQuals:
     """Access qual-tls from Exo's qual-tl tables (configuration, not under test).
-    convergent defaults to the initial qual-tl's default (instr args); Assign/Reduce are
-    always convergent, and expression reads are convergent iff executed by one thread.
+    convergent defaults to whether the initial qual-tl is register-class
+    (Tr-ConvergentTid vs Tr-SeparateTid); pass convergent=True only for accesses
+    executed by one thread, where both rules agree.
     """
     q = mem.qual_tl_dict[instr_tl]
     if convergent is None:

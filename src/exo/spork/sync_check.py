@@ -229,7 +229,13 @@ class CamsporkDo(LoopIR_Do):
             if want_sync or want_value:
                 am_dst = self.comp_index_expr(s.name, s.idx, instr_tl)
             if want_sync:
-                _, initial_q, pre_q, qual_tl_mask = self.comp_qual_tl(s, instr_tl)
+                initial_qual_tl, initial_q, pre_q, qual_tl_mask = self.comp_qual_tl(
+                    s, instr_tl
+                )
+                # fmt: off
+                assert self.is_single_threaded() or initial_qual_tl.get_default_convergent_access(), \
+                    "Non-convergent mutates require conditional b.convergent_flag below & camspork_trace testing."
+                # fmt: on
                 flags = b.mutate_flag | b.convergent_flag
                 b.SyncEnvAccess(
                     am_dst,
@@ -282,14 +288,20 @@ class CamsporkDo(LoopIR_Do):
                 am_home_barrier = self.comp_index_expr(home.name, home.idx, instr_tl)
                 if self.want_sync(home.name):
                     mem = self._mem_env[home.name]
-                    q_bit = mem.await_qual_tl(L2).as_bit()
+                    qual_tl = mem.await_qual_tl(L2)
+                    q_bit = qual_tl.as_bit()
+                    flags = (
+                        b.convergent_flag
+                        if qual_tl.get_default_convergent_access()
+                        else 0
+                    )
                     # Model as "read" since concurrent access is allowed
                     b.SyncEnvAccess(
                         am_home_barrier,
                         q_bit,
                         q_bit,
                         self._mem_env[home.name].make_qual_tl_mask(),
-                        flags=b.convergent_flag,
+                        flags=flags,
                         srcinfo=s.srcinfo,
                     )
                 b.Await(
@@ -716,11 +728,15 @@ class CamsporkDo(LoopIR_Do):
             if want_value or want_sync:
                 am_src = self.comp_index_expr(e.name, e.idx, instr_tl)
             if want_sync:
-                _, initial_q, pre_q, qual_tl_mask = self.comp_qual_tl(e, instr_tl)
+                initial_qual_tl, initial_q, pre_q, qual_tl_mask = self.comp_qual_tl(
+                    e, instr_tl
+                )
                 if self.is_single_threaded():
                     # convergent access makes no functional difference
                     # when the thread count is 1, but I suspect the
                     # implementation is faster if we set this flag.
+                    flags = b.convergent_flag
+                elif initial_qual_tl.get_default_convergent_access():
                     flags = b.convergent_flag
                 else:
                     flags = 0

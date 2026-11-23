@@ -35,6 +35,7 @@ from exo.spork.camspork_ref import (
     StrElemName,
     StrVarName,
     SyncEnvRef,
+    SyncEnvRefError,
     access_quals,
     check_both_fail,
     check_trace,
@@ -1468,6 +1469,75 @@ def test_smem_ring_cross_4cta(compiler, tmp_path):
 
 
 # =============================================================================
+# mbarrier Await checks each awaiting thread (Tr-AwaitParam, Tr-SeparateTid)
+#
+# One physical mbarrier (ring depth 1) with two phases. Warp 0 arrives on and
+# awaits phase 0, then arrives on phase 1; then both warps await phase 1 in one
+# statement. Unless a CTA-wide Fence after warp 0's Await orders warp 1 too
+# (warp1_ordered), warp 1's Await of phase 1 isn't ordered after phase 0
+# completing: the spec rejects it (per thread), while a convergent check passes
+# since warp 0 is ordered.
+# =============================================================================
+
+
+def mkproc_mbarrier_await_per_thread(warp1_ordered):
+    @proc
+    def proc_mbarrier_await_per_thread():
+        with CudaDeviceFunction(blockDim=64):
+            for task in cuda_tasks(0, 1):
+                bar: barrier[2 @ ring_buffer_by(1)] @ CudaMbarrier
+                with CudaWarps(0, 1):
+                    Arrive(cuda_in_order, 1) >> bar[0]
+                    Await(bar[0], cuda_in_order, 0)
+                if warp1_ordered:
+                    Fence(cuda_in_order, cuda_in_order)
+                with CudaWarps(0, 1):
+                    Arrive(cuda_in_order, 1) >> bar[1]
+                Await(bar[1], cuda_in_order, 0)
+
+    return simplify(proc_mbarrier_await_per_thread)
+
+
+def mkref_mbarrier_await_per_thread(warp1_ordered):
+    ref = SyncEnvRef([], threads_per_task=64)
+
+    def task_body():
+        ref.alloc_mbarrier(bar, (2,), expected=32, ring_dim=0, ring_depth=1)
+        ref.arrive(ref.tids(0, 32), IN_ORDER, bar[0])
+        ref.await_(ref.tids(0, 32), IN_ORDER, bar[0])
+        if warp1_ordered:
+            ref.fence(ref.task_threads(), IN_ORDER, IN_ORDER)
+        ref.arrive(ref.tids(0, 32), IN_ORDER, bar[1])
+        ref.await_(ref.tids(0, 64), IN_ORDER, bar[1])
+        ref.free_barrier(bar)
+
+    ref.cuda_device_function(lambda: ref.device_task(0, task_body))
+    return ref
+
+
+def test_mbarrier_await_per_thread_positive(compiler):
+    """A CTA-wide Fence orders warp 1 after phase 0: camspork and the reference accept."""
+    mkproc_mbarrier_await_per_thread(True).sync_check()
+    mkref_mbarrier_await_per_thread(True)
+
+
+def test_mbarrier_await_per_thread_reference_rejects(compiler):
+    """The reference half of the negative test below, which can't check it
+    (its camspork half runs first)."""
+    with pytest.raises(
+        SyncEnvRefError, match=r"hazard @ bar#0\[1\] tids \(\(32, 33\),\)"
+    ):
+        mkref_mbarrier_await_per_thread(False)
+
+
+def test_mbarrier_await_per_thread_negative(compiler):
+    check_both_fail(
+        mkproc_mbarrier_await_per_thread(False),
+        lambda: mkref_mbarrier_await_per_thread(False),
+    )
+
+
+# =============================================================================
 # Multi-dimensional cuda_tasks: camspork's task_index is the lexicographic position
 # of the task in the loop nest (SyncEnvRef task_shape).
 # =============================================================================
@@ -2033,4 +2103,81 @@ def test_ping_pong_mma_order(compiler, tmp_path):
     pp_check(errors, e, token, MUTATE, [])
     e = pp_entry(entries, AFTER, "Await(mma_order[cta_m, cta_n, mp]", PP_C1_0)
     pp_check_counts(errors, e, token, 128, 1)
+    assert_no_errors(errors)
+
+
+# =============================================================================
+# Expression reads of CudaRmemUniform registers
+#
+# A read's convergence is trAccessHelper's choice (SyncTraceHelpers.tex):
+# Tr-ConvergentTid iff q_init is register-class. CudaRmemUniform uses the rmem
+# qual-tls, so a read of a uniform register executed by its whole group is one
+# convergent access. (sync_check.py's comp_e used to make every multi-thread
+# expression read non-convergent; plan_camspork_test.md deviation 8.)
+# GMEM reads in uniform scope, e.g. test_coll_units' d_src[g], are per-thread:
+# RAM is not register-class.
+# =============================================================================
+
+u = StrVarName("u")
+v = StrVarName("v")
+
+
+def mkproc_rmem_uniform_read(reader_threads):
+    # u is uniform in the (only) warp; v = u by the whole warp, or r = u by one
+    # thread. Exo frees registers right after their last use, so the per-thread
+    # g[t] = u reads (convergent under either rule) keep u live across the Fence
+    # that samples the read under test.
+    @proc
+    def proc_rmem_uniform_read(g: f32[32] @ CudaGmemLinear):
+        with CudaDeviceFunction(blockDim=32):
+            for task in cuda_tasks(0, 1):
+                u: f32 @ CudaRmemUniform(32)
+                u = 1
+                Fence(cuda_in_order, cuda_in_order)
+                if reader_threads == 1:
+                    for t in cuda_threads(0, 1):
+                        r: f32 @ CudaRmemLinear
+                        r = u
+                else:
+                    v: f32 @ CudaRmemUniform(32)
+                    v = u
+                Fence(cuda_in_order, cuda_in_order)
+                for t in cuda_threads(0, 32):
+                    g[t] = u
+                Fence(cuda_in_order, cuda_in_order)
+
+    return simplify(proc_rmem_uniform_read)
+
+
+def mkref_rmem_uniform_read(reader_threads):
+    ref = SyncEnvRef([u[()], g[0]], threads_per_task=32)
+    task = ref.task_threads()
+    uniform = access_quals(CudaRmemUniform(32), cuda_in_order_instr)
+    assert uniform.convergent  # register-class: Tr-ConvergentTid
+    ref.alloc(g, (32,))
+
+    def task_body():
+        ref.alloc(u, ())
+        ref.mutate(u[()], task, quals=uniform)
+        ref.fence(task, IN_ORDER, IN_ORDER)
+        # The read under test (r / v themselves aren't probed).
+        ref.read(u[()], ref.tids(0, reader_threads), quals=uniform)
+        ref.fence(task, IN_ORDER, IN_ORDER)
+        for t in range(32):
+            ref.read(u[()], [t], quals=uniform)
+            ref.mutate(g[t], [t], quals=gmem_quals(convergent=True))
+        ref.free(u)  # where Exo frees it: after its last use
+        ref.fence(task, IN_ORDER, IN_ORDER)
+
+    ref.cuda_device_function(lambda: ref.device_task(0, task_body))
+    return ref
+
+
+@pytest.mark.parametrize("reader_threads", [1, 32])
+def test_rmem_uniform_read(compiler, tmp_path, reader_threads):
+    errors = check_trace(
+        mkproc_rmem_uniform_read(reader_threads),
+        mkref_rmem_uniform_read(reader_threads),
+        tmp_path,
+    )
     assert_no_errors(errors)
