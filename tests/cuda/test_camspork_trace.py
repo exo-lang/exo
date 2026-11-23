@@ -3,6 +3,12 @@
 Each test pairs an Exo proc (traced through sync_check/camspork) with a hand-written
 reference (camspork_ref.SyncEnvRef), excut-style: thread IDs are computed by hand.
 Tests never leave an access without a later sync (the trace only samples sync events).
+
+WARNING: don't import exo.spork.sync_check (or camspork) at module level, and don't
+call sync_check outside a test using the `compiler` fixture. Importing it compiles
+camspork's C++, which needs the JIT directory the fixture sets up; at module level
+that breaks test collection unless CAMSPORK_JIT_DIR is exported. Import
+SyncCheckTraceRequest from exo.spork.sync_check_trace instead.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ from exo.spork.timelines import (
     tma_to_gmem_async_instr,
 )
 from exo.platforms.Sm90.tk_gemm_util import GemmConfig, handwrite_gemm
-from exo.spork.sync_check import SyncCheckTraceRequest
+from exo.spork.sync_check_trace import SyncCheckTraceRequest
 from exo.spork.camspork_ref import (
     AccessKind,
     AccessQuals,

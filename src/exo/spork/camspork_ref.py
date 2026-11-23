@@ -180,6 +180,7 @@ from typing import (
 )
 
 from ..core.prelude import get_srcinfo
+from .sync_check_trace import SyncCheckTraceRequest
 
 Tids = Tuple[Tuple[int, int], ...]
 ElemIdx = Tuple[int, ...]
@@ -1324,15 +1325,13 @@ def check_trace(
     """sync_check p with ref.probes traced, then compare with the reference trace.
     var_cursors: probed StrVarName -> AllocCursor / ArgCursor of the intended
     variable, for names shared by several variables of the proc (see
-    sync_check.SyncCheckTraceRequest).
+    sync_check_trace.SyncCheckTraceRequest).
 
     Like excut: both traces go to disk in the same JSONL schema and are read back
     with the same parser; readable .txt dumps of both sit next to them.
     Returns mismatch messages; also complains about probes that are null in every
     camspork entry (vacuous probe)."""
     from .timelines import Qual_tl
-
-    from .sync_check import SyncCheckTraceRequest
 
     request = SyncCheckTraceRequest(
         str(tmp_path / "camspork_trace.jsonl"),

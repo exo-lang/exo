@@ -474,7 +474,7 @@ class Procedure(ProcedureBase, ProcCallGen):
         All size/index argument values must be given as int keyword arguments.
         This proc will be checked for the problem size given.
 
-        _sync_check_trace: testing only; sync_check.SyncCheckTraceRequest.
+        _sync_check_trace: testing only; sync_check_trace.SyncCheckTraceRequest.
         """
 
         # Enforce for Exo pytest only that sync_check cannot be used without
