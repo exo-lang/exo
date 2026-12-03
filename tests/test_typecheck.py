@@ -524,6 +524,26 @@ def test_numeric_type_mismatch():
             bar(n)
 
 
+def test_size_plus_minus_int_type():
+    # Matches Exo 1.0: size +/- int (or size) is size-typed, even though
+    # it isn't statically positive; boundscheck checks positivity where
+    # the value is used as a size.
+    @proc
+    def foo(n: size, m: size, x: f32[32]):
+        assert n >= 5
+        assert n < 11
+        assert m < 10
+        x[n - 5] = 1.0
+        x[n + 3] = 1.0
+        x[n - m + 10] = 1.0
+        x[3 - n + 20] = 1.0
+
+    for s in foo._loopir_proc.body:
+        e = s.idx[0]
+        assert e.type.is_size(), f"{e}: {e.type}"
+        assert e.lhs.type.is_size(), f"{e.lhs}: {e.lhs.type}"
+
+
 def test_wrong_arg_count():
     with pytest.raises(TypeError, match="got 3 arguments"):
 
