@@ -16,7 +16,7 @@ from .API_types import ExoType
 from .rewrite.LoopIR_unification import DoReplace, UnificationError
 from .core.configs import Config
 from .core.instr_class import old_style_instr_info, InstrTemplate, ProcCallGen
-from .core.memory import Memory, SpecialWindow, AllocableMemWin
+from .core.memory import Memory, AllocableMemWin
 from .frontend.parse_fragment import parse_fragment
 from .core.prelude import *
 from .core import internal_cursors as ic
@@ -1197,7 +1197,6 @@ def set_window(proc, cursor, is_window=True):
     return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
 
 
-# TODO support SpecialWindow for arg cursor (but not alloc)
 @sched_op([ArgOrAllocCursorA, AllocableMemWinA])
 def set_memory(proc, cursor, memory_type):
     """

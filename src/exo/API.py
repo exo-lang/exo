@@ -40,7 +40,6 @@ from .core.c_window import (
 from .core.memory import (
     MemWin,
     Memory,
-    SpecialWindow,
     memwin_template,
     window_encoder,
     window_indexer,

@@ -174,7 +174,7 @@ def generate_offset(indices, strides):
 
 
 class MemWin(ABC):
-    """Common base class of allocable Memory and non-allocable SpecialWindow"""
+    """Base class of Memory"""
 
     # Injected by @window_encoder, @window_indexer
     # The fallbacks are only used if the user never specifes a custom encoder/indexer
@@ -367,19 +367,6 @@ class Memory(AllocableMemWin):
     @abstractmethod
     def free(cls, new_name, prim_type, shape, srcinfo):
         raise NotImplementedError()
-
-
-class SpecialWindow(MemWin):
-    _exo_window_encoder_type: Optional[Type[WindowEncoder]] = None
-    _exo_window_indexer_type: Optional[Type[WindowIndexer]] = None
-
-    @classmethod
-    @abstractmethod
-    def source_memory_type(cls) -> type:
-        """Return memory type expected as input to window statement"""
-        raise NotImplementedError()
-
-    # Remember to implement everything in base class MemWin as well
 
 
 # ----------- TEMPLATE SYSTEM -------------

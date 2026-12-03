@@ -18,7 +18,6 @@ from .memory import (
     MemWin,
     AllocableMemWin,
     Memory,
-    SpecialWindow,
     MemGlobalC,
     MemIncludeC,
 )
@@ -95,7 +94,7 @@ module LoopIR {
          | Call( proc f, expr* args )
            -- New variable that views subset of tensor passed as rhs:WindowExpr
            -- See chain_window_idx
-         | WindowStmt( sym name, expr rhs, special_window? special_window )
+         | WindowStmt( sym name, expr rhs )
          attributes( srcinfo srcinfo )  -- common to all stmt constructors
 
     expr = Read( sym name, expr* idx )
@@ -155,7 +154,6 @@ module LoopIR {
         "sym": Sym,
         "memwin": Type[MemWin],
         "allocable": Type[AllocableMemWin],
-        "special_window": Type[SpecialWindow],
         "extern": Extern,
         "config": Config,
         "binop": validators.instance_of(Operator, convert=True),
@@ -215,7 +213,7 @@ module UAST {
             | USub    ( expr arg ) -- i.e.  -(...)
             | BinOp   ( op op, expr lhs, expr rhs )
             | Extern( extern f, expr* args )
-            | WindowExpr( sym name, w_access* idx, special_window? special_window )
+            | WindowExpr( sym name, w_access* idx )
             | StrideExpr( sym name, int dim )
             | LoopRange( expr lo, expr hi, loop_mode loop_mode ) -- only use for loop cond
             | ReadConfig( config config, string field )
@@ -246,7 +244,6 @@ module UAST {
         "sym": Sym,
         "memwin": Type[MemWin],
         "allocable": Type[AllocableMemWin],
-        "special_window": Type[SpecialWindow],
         "extern": Extern,
         "config": Config,
         "loopir_proc": LoopIR.proc,

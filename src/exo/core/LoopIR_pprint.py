@@ -268,13 +268,9 @@ class UAST_PPrinter:
         elif isinstance(e, UAST.LoopRange):
             return format_loop_cond(self.pexpr(e.lo), self.pexpr(e.hi), e.loop_mode)
         elif isinstance(e, UAST.WindowExpr):
-            s = f"{self.get_name(e.name)}[{', '.join([self.pacc(w) for w in e.idx])}]"
-
-            # This is so tricky, because UAST handles WindowStmt w/ special_window
-            # differently from LoopIR.
-            if memwin := e.special_window:
-                s += " @ " + memwin.name()
-            return s
+            return (
+                f"{self.get_name(e.name)}[{', '.join([self.pacc(w) for w in e.idx])}]"
+            )
         elif isinstance(e, UAST.StrideExpr):
             return f"stride({self.get_name(e.name)}, {e.dim})"
         elif isinstance(e, UAST.Extern):
@@ -502,8 +498,6 @@ def _print_stmt(stmt, env: PrintEnv, indent: str) -> list[str]:
 
     elif isinstance(stmt, LoopIR.WindowStmt):
         rhs = _print_expr(stmt.rhs, env)
-        if stmt.special_window is not None:
-            rhs = f"{rhs} @ {stmt.special_window.name()}"
         return [f"{indent}{env.get_name(stmt.name)} = {rhs}"]
 
     elif isinstance(stmt, LoopIR.Alloc):

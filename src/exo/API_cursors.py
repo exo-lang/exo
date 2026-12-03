@@ -9,7 +9,7 @@ from . import API  # TODO: remove this circular import
 from .API_types import ExoType, loopir_type_to_exotype
 from .core.LoopIR import LoopIR
 from .core.configs import Config
-from .core.memory import MemWin, Memory, SpecialWindow
+from .core.memory import MemWin, Memory
 
 from .core import internal_cursors as C
 from .frontend.pattern_match import match_pattern
@@ -66,7 +66,7 @@ class Cursor(ABC):
                | For( name : str, hi : Expr, body : Block )
                | Alloc( name : str, mem : Memory? )
                | Call( subproc : Procedure, args : ExprList )
-               | WindowStmt( name : str, winexpr : WindowExpr, special_window : SpecialWindow? )
+               | WindowStmt( name : str, winexpr : WindowExpr )
 
         Expr ::= Read( name : str, idx : ExprList )
                | ReadConfig( config : Config, field : str )
@@ -699,7 +699,7 @@ class WindowStmtCursor(StmtCursor):
     """
     Cursor pointing to a window declaration statement:
         ```
-        name = winexpr @ special_window
+        name = winexpr
         ```
     """
 
@@ -714,13 +714,6 @@ class WindowStmtCursor(StmtCursor):
         assert isinstance(self._impl._node, LoopIR.WindowStmt)
 
         return WindowExprCursor(self._impl._child_node("rhs"), self._proc)
-
-    def special_window(self) -> Optional[Type[SpecialWindow]]:
-        assert isinstance(self._impl, C.Node)
-        assert isinstance(self._impl._node, LoopIR.WindowStmt)
-        special_window = self._impl._node.special_window
-        assert issubclass(special_window, SpecialWindow)
-        return special_window
 
 
 # --------------------------------------------------------------------------- #

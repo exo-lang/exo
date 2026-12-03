@@ -31,7 +31,6 @@ from ..core.memory import (
     MemWin,
     AllocableMemWin,
     Memory,
-    SpecialWindow,
     DRAM,
     StaticMemory,
 )
@@ -50,7 +49,7 @@ from ..rewrite.range_analysis import IndexRangeEnvironment
 
 from ..core.loop_modes import LoopMode, Seq, Par
 
-from .compiler_fwd import BackendChecks, dataptr_name
+from .compiler_fwd import BackendChecks
 
 
 def sanitize_str(s):
@@ -672,11 +671,6 @@ class Compiler:
                 encoder = self.env_window_features[a.name].get_encoder()
 
                 if a.type.is_win():
-                    if encoder.separate_dataptr():
-                        arg_strs.append(
-                            f"{encoder.dataptr_ctype()} {dataptr_name(name_arg)}"
-                        )
-                        typ_comments.append("    (Separate window data pointer)")
                     arg_strs.append(f"struct {encoder.exo_struct_name()} {name_arg}")
                 else:
                     arg_strs.append(f"{encoder.dataptr_ctype()} {name_arg}")
@@ -870,9 +864,6 @@ class Compiler:
         if isinstance(e, CIR.Read):
             return env[e.name]
 
-        elif isinstance(e, CIR.ReadSeparateDataptr):
-            return dataptr_name(env[e.name])
-
         elif isinstance(e, CIR.Const):
             return str(e.val)
 
@@ -1062,10 +1053,7 @@ class Compiler:
                 kvetch(
                     "cannot create a window when the MemWin type defines no WindowEncoder"
                 )
-            if encoder.separate_dataptr():
-                cw_dataptr = CIR_Wrapper(CIR.ReadSeparateDataptr(symbol), self, strnm)
-            else:
-                cw_dataptr = cw_sym.data
+            cw_dataptr = cw_sym.data
             for n in range(n_array_dims):
                 offset = encoder.decode_array_offset(utils, cw_sym, n)
                 cw_array_offsets.append(wrap_cir(offset, "array_offsets", n))
@@ -1193,11 +1181,7 @@ class Compiler:
                 is_const = self.is_const(rhs.name)
                 if not is_const:
                     self.global_non_const.add(s.name)
-                special = s.special_window is not None and not issubclass(
-                    input_winmem, SpecialWindow
-                )
-
-                output_winmem = s.special_window or input_winmem
+                output_winmem = input_winmem
                 name = self.new_varname(s.name, typ=rhs.type, mem=output_winmem)
                 self.init_window_features(s, s.name)
                 out_features = self.env_window_features[s.name]
@@ -1218,14 +1202,7 @@ class Compiler:
                     utils, None, in_features, rhs.type.basetype(), s.srcinfo
                 )
 
-                w_def = helper._compiler_encode_special_window(special)
-
-                # Initialize separate dataptr
-                if out_encoder.separate_dataptr():
-                    d_def = helper.get_separate_dataptr(special)
-                    self.add_line(
-                        f"{out_encoder.dataptr_ctype()} {dataptr_name(name)} = {d_def};"
-                    )
+                w_def = helper.get_window()
 
                 # Initialize window struct.
                 self.add_line(

@@ -688,20 +688,7 @@ class InstrWindowArg:
                 # assert not isinstance(coord, str)
                 # offsets.append(coord)
                 # interval_sizes.append(None)
-        return self._get_window_impl(
-            _special=False, _offsets=offsets, _interval_sizes=interval_sizes
-        )
-
-    def get_separate_dataptr(self, _special=False) -> str:
-        features = self._features
-        if _special:
-            do_encode = features.get_encoder().encode_special_separate_dataptr
-        else:
-            do_encode = features.get_encoder().encode_separate_dataptr
-        return str(do_encode(self._encoder_utils, features))
-
-    def separate_dataptr(self) -> bool:
-        return self._features.separate_dataptr()
+        return self._get_window_impl(_offsets=offsets, _interval_sizes=interval_sizes)
 
     def get_raw_name(self) -> str:
         return self._features.get_raw_name()
@@ -737,10 +724,7 @@ class InstrWindowArg:
         return r.code if r.is_ptr else f"(&{r.code})"
 
     def to_arg_strs(self) -> List[str]:
-        if self.separate_dataptr():
-            return [self.get_separate_dataptr(), self.get_window()]
-        else:
-            return [self.get_window()]
+        return [self.get_window()]
 
     def to_strides_as_packed(self):
         return self._features.interval_array_strides_as_packed()
@@ -748,21 +732,12 @@ class InstrWindowArg:
     def srcinfo(self) -> SrcInfo:
         return self._srcinfo
 
-    # The _special args are hacky: for @instr, we don't ever convert
-    # Memory to a SpecialWindow, but we re-use this object in the
-    # compiler to implement such conversions, to avoid code divergence.
-
-    def _get_window_impl(self, _special=False, _offsets=(), _interval_sizes=()) -> str:
+    def _get_window_impl(self, _offsets=(), _interval_sizes=()) -> str:
         features = self._features.new_window(_offsets, _interval_sizes, self._srcinfo)
         encoder = features.get_encoder()
 
         # Conditionally forbid dimensionality change
-        can_change_dim = (
-            encoder.supports_special_dim_change()
-            if _special
-            else encoder.supports_dim_change()
-        )
-        if not can_change_dim:
+        if not encoder.supports_dim_change():
             if any(
                 features.get_array_interval_size(i) is None
                 for i in range(features.n_array_dims())
@@ -771,11 +746,7 @@ class InstrWindowArg:
                     f"{features.get_raw_name()} must not have point expressions for array dimensions"
                 )
 
-        do_encode = encoder.encode_special_window if _special else encoder.encode_window
-        return str(do_encode(self._encoder_utils, features))
-
-    def _compiler_encode_special_window(self, special):
-        return self._get_window_impl(_special=special)
+        return str(encoder.encode_window(self._encoder_utils, features))
 
 
 @dataclass(slots=True)
@@ -800,10 +771,6 @@ class InstrNonWindowArg:
         """For compatibility with InstrWindowArg"""
         code = self._code
         return code if self._is_ptr else f"(&{code})"
-
-    def separate_dataptr(self) -> bool:
-        """For compatibility with InstrWindowArg"""
-        return False
 
     def to_arg_strs(self) -> List[str]:
         return [str(self)]

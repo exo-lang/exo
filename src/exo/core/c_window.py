@@ -227,12 +227,6 @@ class WindowFeatures:
         assert isinstance(indexer, WindowIndexer)
         return indexer
 
-    def separate_dataptr(self) -> bool:
-        if self._encoder is None:
-            return False
-        else:
-            return self._encoder.separate_dataptr()
-
     def srcinfo(self) -> SrcInfo:
         return self._srcinfo
 
@@ -316,9 +310,7 @@ class WindowEncoder:
         else:
             # Special case when using FallbackWindowEncoder
             mem_suffix = ""
-        if not self.separate_dataptr() and self.const:
-            # const_suffix suppressed if separate dataptr enabled as promised
-            # in separate_dataptr()
+        if self.const:
             const_suffix = "c"
         else:
             const_suffix = ""
@@ -340,26 +332,10 @@ class WindowEncoder:
         else:
             return f"{self.ctype()}*"
 
-    def separate_dataptr(self) -> bool:
-        """Override this to return True to opt-in to separate dataptr mode.
-
-        In this mode, window structs are given as a pair of C objects
-        {exo_struct_name()} {varname};
-        {dataptr_ctype()} exo_data_{varname};
-
-        If the dataptr is separate, the struct name will be the same
-        for the const and non-const versions of a certain window.
-
-        This is primarily for CUtensorMap.
-
-        """
-        return False
-
     def define_struct(self, depends_on: list) -> str:
         """Give window struct definition as C string.
 
-        The struct must contain the dataptr as a member named .data,
-        unless a separate dataptr type is defined.
+        The struct must contain the dataptr as a member named .data.
 
         Optionally append MemIncludeC and MemGlobalC objects to depends_on
         to have them injected (along with include guards) at some point
@@ -379,54 +355,12 @@ class WindowEncoder:
         """
         return False
 
-    def supports_special_dim_change(self) -> bool:
-        """Override to True to indicate encode_special_window(..) allows
-        creating a window from another window of greater dimension.
-
-        """
-        return False
-
     def encode_window(
         self, utils: UtilInjector, features: WindowFeatures
     ) -> str | CIR_Wrapper:
         """Return C expression (str or CIR_Wrapper) giving window struct
 
         e.g. (struct struct_name) { foo, bar };
-
-        For SpecialWindow, this is used to convert from an existing
-        SpecialWindow. See encode_special_window.
-
-        """
-        raise NotImplementedError()
-
-    def encode_separate_dataptr(
-        self, utils: UtilInjector, features: WindowFeatures
-    ) -> str | CIR_Wrapper:
-        """Return C expression (str or CIR_Wrapper) giving the dataptr.
-
-        This is only used when a separate_dataptr() is true.
-        For SpecialWindow, this is used to convert from an existing
-        SpecialWindow. See encode_special_separate_window.
-
-        """
-        raise NotImplementedError()
-
-    def encode_special_window(
-        self, utils: UtilInjector, features: WindowFeatures
-    ) -> str | CIR_Wrapper:
-        """Used for converting ordinary Memory to SpecialWindow.
-
-        Same usage as encode_window()
-
-        """
-        raise NotImplementedError()
-
-    def encode_special_separate_dataptr(
-        self, utils: UtilInjector, features: WindowFeatures
-    ) -> str | CIR_Wrapper:
-        """Used for converting ordinary Memory to SpecialWindow.
-
-        Same usage as encode_separate_dataptr()
 
         """
         raise NotImplementedError()

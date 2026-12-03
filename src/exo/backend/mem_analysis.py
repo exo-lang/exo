@@ -8,7 +8,6 @@ from ..core.memory import (
     MemWin,
     AllocableMemWin,
     Memory,
-    SpecialWindow,
     FreePoolTag,
     full_scope_free_pool_tag,
 )
@@ -57,9 +56,8 @@ class MemoryAnalysis:
     def get_sym_mem(self, nm: Sym) -> Type[MemWin]:
         """Public interface for querying MemWin class of variable.
 
-        If the name of a WindowStmt lhs is given, the returned type is a subclass
-        of SpecialWindow if the WindowStmt defined a SpecialWindow.
-        Otherwise, it's the Memory of the underlying tensor being windowed.
+        If the name of a WindowStmt lhs is given, the returned type is the
+        Memory of the underlying tensor being windowed.
 
         """
         return self.mem_env[nm]
@@ -199,8 +197,6 @@ class MemoryAnalysis:
 
     def get_e_mem(self, e):
         if isinstance(e, (LoopIR.WindowExpr, LoopIR.Read)):
-            # e.name not translated by window_alias:
-            # we want SpecialWindow if applicable.
             return self.mem_env[e.name]
         else:
             assert False
@@ -220,17 +216,7 @@ class MemoryAnalysis:
         elif styp is LoopIR.WindowStmt:
             rhs_mem = self.get_e_mem(s.rhs)
             self.check_window_expr(s.rhs, rhs_mem)
-            lhs_mem = s.special_window or rhs_mem
-            if lhs_mem != rhs_mem:
-                src_mem = lhs_mem.source_memory_type()
-                assert issubclass(src_mem, Memory)
-                if not issubclass(rhs_mem, src_mem):
-                    raise TypeError(
-                        f"{s.srcinfo}: {lhs_mem.name()} expects {s.rhs} "
-                        f"to be in memory {src_mem.name()} "
-                        f"but it's actually in {rhs_mem.name()}"
-                    )
-            self.mem_env[s.name] = lhs_mem
+            self.mem_env[s.name] = rhs_mem
             win_typ = s.rhs.type
             assert isinstance(win_typ, LoopIR.WindowType)
             src_name = win_typ.src_buf

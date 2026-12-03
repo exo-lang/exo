@@ -17,7 +17,7 @@ from ..core.LoopIR import UAST, PAST, front_ops
 from ..core.LoopIR import uast_prim_types as _prim_types
 from ..core.prelude import *
 from ..core.extern import Extern
-from ..core.memory import MemWin, AllocableMemWin, Memory, SpecialWindow
+from ..core.memory import MemWin, AllocableMemWin, Memory
 from ..core.loop_modes import LoopMode, loop_mode_dict
 
 from typing import Any, Callable, Union, NoReturn, Optional
@@ -928,13 +928,8 @@ class Parser:
 
             if mem_node:
                 mem = self.eval_expr(mem_node)
-                if not isinstance(mem, type) or not (
-                    issubclass(mem, Memory) or issubclass(mem, SpecialWindow)
-                ):
-                    self.err(
-                        node,
-                        f"annotation @ {mem} needs to be subclass of Memory or SpecialWindow",
-                    )
+                if not isinstance(mem, type) or not issubclass(mem, Memory):
+                    self.err(node, f"annotation @ {mem} needs to be subclass of Memory")
             else:
                 mem = None
 
@@ -1615,8 +1610,7 @@ class Parser:
                     )
 
                 if is_window:
-                    # SpecialWindow handled by BinOp parser
-                    return UAST.WindowExpr(nm, idxs, None, self.getsrcinfo(e))
+                    return UAST.WindowExpr(nm, idxs, self.getsrcinfo(e))
                 else:
                     return UAST.Read(nm, idxs, self.getsrcinfo(e))
 
@@ -1661,19 +1655,6 @@ class Parser:
 
         elif isinstance(e, pyast.BinOp):
             lhs = self.parse_expr(e.left)
-
-            # tensor[idxs...] @ SpecialWindow
-            if (
-                isinstance(e.op, pyast.MatMult)
-                and hasattr(self.AST, "WindowExpr")
-                and isinstance(lhs, self.AST.WindowExpr)
-            ):
-                special_window = self.eval_expr(e.right)
-                if not isinstance(special_window, type) or not issubclass(
-                    special_window, SpecialWindow
-                ):
-                    self.err(e, "expected @win with win a subclass of SpecialWindow")
-                return lhs.update(special_window=special_window)
 
             if isinstance(e.op, pyast.MatMult):
                 self.err(e, "Unexpected @ in expression")

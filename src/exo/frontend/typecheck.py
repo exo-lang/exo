@@ -213,7 +213,7 @@ class TypeChecker:
 
     def check_single_stmt(self, stmt):
         if isinstance(stmt, UAST.FreshAssign):
-            rhs = self.check_e(stmt.rhs, allow_special_window=True)
+            rhs = self.check_e(stmt.rhs)
 
             # We see a statement of the form
             #   nm = ...
@@ -227,11 +227,7 @@ class TypeChecker:
             elif isinstance(rhs.type, T.Window):
                 assert isinstance(rhs, LoopIR.WindowExpr)
                 self.env[stmt.name] = rhs.type
-                return [
-                    LoopIR.WindowStmt(
-                        stmt.name, rhs, stmt.rhs.special_window, stmt.srcinfo
-                    )
-                ]
+                return [LoopIR.WindowStmt(stmt.name, rhs, stmt.srcinfo)]
             else:
                 self.err(
                     stmt,
@@ -404,7 +400,7 @@ class TypeChecker:
 
             return LoopIR.Interval(lo, hi, e.srcinfo)
 
-    def check_e(self, e, is_index=False, allow_special_window=False):
+    def check_e(self, e, is_index=False):
         if isinstance(e, UAST.Read):
             typ = self.env[e.name]
             # if we only partially accessed the base tensor/window,
@@ -418,7 +414,7 @@ class TypeChecker:
                     for _ in range(0, len(typ.shape()) - len(e.idx))
                 ]
 
-                desugared = UAST.WindowExpr(e.name, idxs, None, e.srcinfo)
+                desugared = UAST.WindowExpr(e.name, idxs, e.srcinfo)
                 return self.check_e(desugared)
 
             # otherwise, we have a normal access
@@ -435,19 +431,6 @@ class TypeChecker:
                     f"non-window type {in_typ} defined by {e}",
                 )
                 return LoopIR.WindowExpr(e.name, [], T.err, e.srcinfo)
-
-            if e.special_window is not None:
-                # UAST has the optional special window as part of WindowExpr as
-                # that's how it parses, but LoopIR has the special window as
-                # part of WindowStmt since that matches the usage pattern
-                # (can't construct special windows just anywhere)
-                if not allow_special_window:
-                    self.err(
-                        e,
-                        f"Can only create SpecialWindow as part of "
-                        f"WindowStmt (W = t[idx...] @ SpecialWindow)",
-                    )
-                    return LoopIR.WindowExpr(e.name, [], T.err, e.srcinfo)
 
             in_shape = in_typ.shape()
             if len(in_shape) != len(e.idx):

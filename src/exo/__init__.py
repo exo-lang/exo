@@ -17,7 +17,6 @@ from .core.configs import Config
 from .core.memory import (
     MemWin,
     Memory,
-    SpecialWindow,
     DRAM,
     memwin_template,
 )
@@ -41,7 +40,6 @@ __all__ = [
     "Config",
     "MemWin",
     "Memory",
-    "SpecialWindow",
     "memwin_template",
     "DRAM",
     "Extern",

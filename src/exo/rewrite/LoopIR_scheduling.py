@@ -40,7 +40,7 @@ from ..core.proc_eqv import get_strictest_eqv_proc
 import exo.core.internal_cursors as ic
 import exo.API as api
 from ..frontend.pattern_match import match_pattern
-from ..core.memory import DRAM, SpecialWindow, AllocableMemWin
+from ..core.memory import DRAM, AllocableMemWin
 from ..frontend.typecheck import check_call_types
 from ..core.loop_modes import LoopMode, seq, par
 
@@ -320,10 +320,6 @@ def extract_env(c: ic.Cursor) -> List[Tuple[Sym, ic.Cursor]]:
             syms_env.append((s.iter, T.index, None))
         elif isinstance(s, LoopIR.Alloc):
             syms_env.append((s.name, s.type, s.mem))
-        elif isinstance(s, LoopIR.WindowStmt):
-            # XXX David Akeley: not sure the consequences of this.
-            if s.special_window is not None:
-                syms_env.append((s.name, s.rhs.type, s.special_window))
         cur_c = move_back(cur_c)
 
     proc = c.get_root()
@@ -911,7 +907,7 @@ def DoInline(call):
 
     def map_bind(nm, a):
         if isinstance(a, LoopIR.WindowExpr):
-            stmt = LoopIR.WindowStmt(nm, a, None, a.srcinfo)
+            stmt = LoopIR.WindowStmt(nm, a, a.srcinfo)
             win_binds.append(stmt)
             return LoopIR.Read(nm, [], a.type, a.srcinfo)
         return a
@@ -3943,10 +3939,6 @@ def DoStageMem(
     buf_typ = buf_typ if not isinstance(buf_typ, T.Window) else buf_typ.as_tensor
 
     if input_memory_type is None:
-        if not issubclass(default_mem, AllocableMemWin):
-            raise SchedulingError(
-                f"Need explicit memory_type for staging from SpecialWindow '{buf_name}'"
-            )
         alloc_mem = default_mem
     else:
         alloc_mem = input_memory_type

@@ -19,7 +19,6 @@ module CIR {
             | AddressOf(expr arg )
             | Indexed ( expr ptr, expr idx )  -- ptr[idx]
             | GetAttr ( expr arg, str attr ) -- arg.attr
-            | ReadSeparateDataptr ( sym name )
             | Verbatim ( str code )  -- automatically parenthesized when used in BinOp.
 } """,
     ext_types={
@@ -73,7 +72,7 @@ _operations = {
 
 
 def simplify_cir(e):
-    if isinstance(e, (CIR.Read, CIR.ReadSeparateDataptr, CIR.Const, CIR.Verbatim)):
+    if isinstance(e, (CIR.Read, CIR.Const, CIR.Verbatim)):
         return e
 
     elif isinstance(e, CIR.BinOp):

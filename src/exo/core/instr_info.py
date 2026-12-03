@@ -5,7 +5,6 @@ from .memory import (
     DRAM,
     MemWin,
     Memory,
-    SpecialWindow,
 )
 
 
