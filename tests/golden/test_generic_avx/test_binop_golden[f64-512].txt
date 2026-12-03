@@ -1,0 +1,213 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64C
+#define EXO_WIN_1F64C
+struct exo_win_1f64c {
+    const double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64
+#define EXO_WIN_1F64
+struct exo_win_1f64 {
+    double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// add_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void add_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C );
+
+// div_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void div_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C );
+
+// mul_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void mul_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C );
+
+// sub_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void sub_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+// add_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void add_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m512d x;
+    __m512d y;
+    __m512d z[2];
+    x = _mm512_loadu_pd((&A[(8 * io)]));
+    y = _mm512_loadu_pd((&B[(8 * io)]));
+    z[1] = _mm512_add_pd(x, y);
+    _mm512_storeu_pd((&C[(8 * io)]), z[1]);
+  }
+}
+
+
+/* relying on the following instruction..."
+avx_add(dst,x,y,dst=f64, x=f64, y=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_div(dst,x,y,dst=f64, x=f64, y=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f64, src=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_mul(dst,x,y,dst=f64, x=f64, y=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f64, src=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_sub(dst,x,y,dst=f64, x=f64, y=f64, N=8)
+
+*/
+// div_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void div_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m512d x;
+    __m512d y;
+    __m512d z[2];
+    x = _mm512_loadu_pd((&A[(8 * io)]));
+    y = _mm512_loadu_pd((&B[(8 * io)]));
+    z[1] = _mm512_div_pd(x, y);
+    _mm512_storeu_pd((&C[(8 * io)]), z[1]);
+  }
+}
+
+// mul_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void mul_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m512d x;
+    __m512d y;
+    __m512d z[2];
+    x = _mm512_loadu_pd((&A[(8 * io)]));
+    y = _mm512_loadu_pd((&B[(8 * io)]));
+    z[1] = _mm512_mul_pd(x, y);
+    _mm512_storeu_pd((&C[(8 * io)]), z[1]);
+  }
+}
+
+// sub_f64_512(
+//     n : size,
+//     A : f64[n] @DRAM,
+//     B : f64[n] @DRAM,
+//     C : f64[n] @DRAM
+// )
+void sub_f64_512( void *ctxt, exo_control_t n, const double* A, const double* B, double* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m512d x;
+    __m512d y;
+    __m512d z[2];
+    x = _mm512_loadu_pd((&A[(8 * io)]));
+    y = _mm512_loadu_pd((&B[(8 * io)]));
+    z[1] = _mm512_sub_pd(x, y);
+    _mm512_storeu_pd((&C[(8 * io)]), z[1]);
+  }
+}
+

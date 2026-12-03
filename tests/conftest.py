@@ -88,7 +88,8 @@ def golden(request, tmp_path):
 @pytest.fixture
 def compiler(tmp_path, request):
     """C compiler test fixture; use this for all tests requiring compiling C."""
-    compiler = Compiler(tmp_path, request.node.name)
+    # Parametrized test names (test_foo[a-b]) aren't valid CMake target names.
+    compiler = Compiler(tmp_path, re.sub(r"\W", "_", request.node.name))
     compiler.before_test()
     yield compiler
     compiler.after_test()
