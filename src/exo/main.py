@@ -93,11 +93,6 @@ def exocc(*args, name="exocc"):
 
     exts = exo.ext_compile_procs(library, outdir, args.stem)
 
-    # Exclude debug-only file from depfile
-    try:
-        exts.remove("excut_str_table")
-    except ValueError:
-        pass
     write_depfile(outdir, args.stem, exts)
 
 
