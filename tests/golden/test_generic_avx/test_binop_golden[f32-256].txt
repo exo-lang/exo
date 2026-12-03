@@ -1,0 +1,213 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32C
+#define EXO_WIN_1F32C
+struct exo_win_1f32c {
+    const float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32
+#define EXO_WIN_1F32
+struct exo_win_1f32 {
+    float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// add_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void add_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C );
+
+// div_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void div_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C );
+
+// mul_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void mul_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C );
+
+// sub_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void sub_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(256,) */
+#include "immintrin.h"
+// add_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void add_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m256 x;
+    __m256 y;
+    __m256 z[2];
+    x = _mm256_loadu_ps((&A[(8 * io)]));
+    y = _mm256_loadu_ps((&B[(8 * io)]));
+    z[1] = _mm256_add_ps(x, y);
+    _mm256_storeu_ps((&C[(8 * io)]), z[1]);
+  }
+}
+
+
+/* relying on the following instruction..."
+avx_add(dst,x,y,dst=f32, x=f32, y=f32, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_div(dst,x,y,dst=f32, x=f32, y=f32, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f32, src=f32, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_mul(dst,x,y,dst=f32, x=f32, y=f32, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f32, src=f32, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_sub(dst,x,y,dst=f32, x=f32, y=f32, N=8)
+
+*/
+// div_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void div_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m256 x;
+    __m256 y;
+    __m256 z[2];
+    x = _mm256_loadu_ps((&A[(8 * io)]));
+    y = _mm256_loadu_ps((&B[(8 * io)]));
+    z[1] = _mm256_div_ps(x, y);
+    _mm256_storeu_ps((&C[(8 * io)]), z[1]);
+  }
+}
+
+// mul_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void mul_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m256 x;
+    __m256 y;
+    __m256 z[2];
+    x = _mm256_loadu_ps((&A[(8 * io)]));
+    y = _mm256_loadu_ps((&B[(8 * io)]));
+    z[1] = _mm256_mul_ps(x, y);
+    _mm256_storeu_ps((&C[(8 * io)]), z[1]);
+  }
+}
+
+// sub_f32_256(
+//     n : size,
+//     A : f32[n] @DRAM,
+//     B : f32[n] @DRAM,
+//     C : f32[n] @DRAM
+// )
+void sub_f32_256( void *ctxt, exo_control_t n, const float* A, const float* B, float* C ) {
+  EXO_ASSUME(n % 8 == 0);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m256 x;
+    __m256 y;
+    __m256 z[2];
+    x = _mm256_loadu_ps((&A[(8 * io)]));
+    y = _mm256_loadu_ps((&B[(8 * io)]));
+    z[1] = _mm256_sub_ps(x, y);
+    _mm256_storeu_ps((&C[(8 * io)]), z[1]);
+  }
+}
+

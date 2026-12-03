@@ -1,0 +1,121 @@
+def scalar_add_f32_512(A: f32[16] @ DRAM, B: f32[16] @ DRAM,
+                       C: f32[16] @ DRAM):
+    a: f32[16] @ AVXReg(512, )
+    b: f32[16] @ AVXReg(512, )
+    c: f32[16] @ AVXReg(512, )
+    avx_loadu(a[0:16], A[0:16], dst=f32, src=f32, N=16)
+    avx_loadu(b[0:16], B[0:16], dst=f32, src=f32, N=16)
+    avx_add(c[0:16], a[0:16], b[0:16], dst=f32, x=f32, y=f32, N=16)
+    avx_storeu(C[0:16], c[0:16], dst=f32, src=f32, N=16)
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32C
+#define EXO_WIN_1F32C
+struct exo_win_1f32c {
+    const float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32
+#define EXO_WIN_1F32
+struct exo_win_1f32 {
+    float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// scalar_add_f32_512(
+//     A : f32[16] @DRAM,
+//     B : f32[16] @DRAM,
+//     C : f32[16] @DRAM
+// )
+void scalar_add_f32_512( void *ctxt, const float* A, const float* B, float* C );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+
+/* relying on the following instruction..."
+avx_add(dst,x,y,dst=f32, x=f32, y=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+// scalar_add_f32_512(
+//     A : f32[16] @DRAM,
+//     B : f32[16] @DRAM,
+//     C : f32[16] @DRAM
+// )
+void scalar_add_f32_512( void *ctxt, const float* A, const float* B, float* C ) {
+  __m512 a;
+  __m512 b;
+  __m512 c;
+  a = _mm512_loadu_ps((&A[0]));
+  b = _mm512_loadu_ps((&B[0]));
+  c = _mm512_add_ps(a, b);
+  _mm512_storeu_ps((&C[0]), c);
+}
+

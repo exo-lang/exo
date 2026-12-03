@@ -1,0 +1,139 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1I32
+#define EXO_WIN_1I32
+struct exo_win_1i32 {
+    int32_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1UI8C
+#define EXO_WIN_1UI8C
+struct exo_win_1ui8c {
+    const uint8_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1I8C
+#define EXO_WIN_1I8C
+struct exo_win_1i8c {
+    const int8_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1I32C
+#define EXO_WIN_1I32C
+struct exo_win_1i32c {
+    const int32_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// dot4_u8i8_512(
+//     Acc : i32[16] @DRAM,
+//     A : ui8[4 * 16] @DRAM,
+//     B : i8[4 * 16] @DRAM
+// )
+void dot4_u8i8_512( void *ctxt, int32_t* Acc, const uint8_t* A, const int8_t* B );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+
+/* relying on the following instruction..."
+avx_dot4_u8i8(acc,a,b,acc=i32, a=ui8, b=i8, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=i32, src=i32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=i8, src=i8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=ui8, src=ui8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=i32, src=i32, N=16)
+
+*/
+// dot4_u8i8_512(
+//     Acc : i32[16] @DRAM,
+//     A : ui8[4 * 16] @DRAM,
+//     B : i8[4 * 16] @DRAM
+// )
+void dot4_u8i8_512( void *ctxt, int32_t* Acc, const uint8_t* A, const int8_t* B ) {
+  __m512i acc;
+  __m512i a;
+  __m512i b;
+  acc = _mm512_loadu_si512((const void*) (&Acc[0]));
+  a = _mm512_loadu_si512((const void*) (&A[0]));
+  b = _mm512_loadu_si512((const void*) (&B[0]));
+  acc = _mm512_dpbusd_epi32(acc, a, b);
+  _mm512_storeu_si512((void*) (&Acc[0]), acc);
+}
+

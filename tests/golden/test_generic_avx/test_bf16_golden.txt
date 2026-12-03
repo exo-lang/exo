@@ -1,0 +1,205 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by AVXReg(256,) */
+/* Required by AVXReg(512,) */
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_exo_bf16
+#define EXO_MEMORY_GLOBAL_exo_bf16
+#ifndef exo_bf16  /* Define before inclusion to override exo_bf16 */
+#ifdef __CUDACC__
+using exo_bf16 = __nv_bfloat16;
+#else
+typedef struct { short bits; } exo_bf16;
+#endif
+#endif
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1BF16C
+#define EXO_WIN_1BF16C
+struct exo_win_1bf16c {
+    const exo_bf16 * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32
+#define EXO_WIN_1F32
+struct exo_win_1f32 {
+    float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32C
+#define EXO_WIN_1F32C
+struct exo_win_1f32c {
+    const float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1BF16
+#define EXO_WIN_1BF16
+struct exo_win_1bf16 {
+    exo_bf16 * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// bf16_to_f32_512(
+//     Src : bf16[16] @DRAM,
+//     Dst : f32[16] @DRAM
+// )
+void bf16_to_f32_512( void *ctxt, const exo_bf16* Src, float* Dst );
+
+// dot2_bf16_512(
+//     Acc : f32[16] @DRAM,
+//     A : bf16[2 * 16] @DRAM,
+//     B : bf16[2 * 16] @DRAM
+// )
+void dot2_bf16_512( void *ctxt, float* Acc, const exo_bf16* A, const exo_bf16* B );
+
+// f32_to_bf16_512(
+//     Src : f32[16] @DRAM,
+//     Dst : bf16[16] @DRAM
+// )
+void f32_to_bf16_512( void *ctxt, const float* Src, exo_bf16* Dst );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(256,) */
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+
+/* relying on the following instruction..."
+avx_cvt_bf16_to_f32(dst,src,dst=f32, src=bf16, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_cvt_f32_to_bf16(dst,src,dst=bf16, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_dot2_bf16(acc,a,b,acc=f32, a=bf16, b=bf16, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=bf16, src=bf16, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=bf16, src=bf16, N=32)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=bf16, src=bf16, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+// bf16_to_f32_512(
+//     Src : bf16[16] @DRAM,
+//     Dst : f32[16] @DRAM
+// )
+void bf16_to_f32_512( void *ctxt, const exo_bf16* Src, float* Dst ) {
+  __m256bh s;
+  __m512 d;
+  s = (__m256bh) _mm256_loadu_si256((const void*) (&Src[0]));
+  d = _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_cvtepu16_epi32((__m256i) s), 16));
+  _mm512_storeu_ps((&Dst[0]), d);
+}
+
+// dot2_bf16_512(
+//     Acc : f32[16] @DRAM,
+//     A : bf16[2 * 16] @DRAM,
+//     B : bf16[2 * 16] @DRAM
+// )
+void dot2_bf16_512( void *ctxt, float* Acc, const exo_bf16* A, const exo_bf16* B ) {
+  __m512 acc;
+  __m512bh a;
+  __m512bh b;
+  acc = _mm512_loadu_ps((&Acc[0]));
+  a = (__m512bh) _mm512_loadu_si512((const void*) (&A[0]));
+  b = (__m512bh) _mm512_loadu_si512((const void*) (&B[0]));
+  acc = _mm512_dpbf16_ps(acc, a, b);
+  _mm512_storeu_ps((&Acc[0]), acc);
+}
+
+// f32_to_bf16_512(
+//     Src : f32[16] @DRAM,
+//     Dst : bf16[16] @DRAM
+// )
+void f32_to_bf16_512( void *ctxt, const float* Src, exo_bf16* Dst ) {
+  __m512 s;
+  __m256bh d;
+  s = _mm512_loadu_ps((&Src[0]));
+  d = _mm512_cvtneps_pbh(s);
+  _mm256_storeu_si256((void*) (&Dst[0]), (__m256i) d);
+}
+

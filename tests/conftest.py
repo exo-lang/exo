@@ -129,7 +129,9 @@ def compiler(tmp_path_factory, tmp_path, request):
 
     cuda_run = request.config.getoption("cuda_run")
     if not cuda_run or CudaRun.cpu in cuda_run:
-        compiler = Compiler(tmp_path_factory, tmp_path, request.node.name, None)
+        # Parametrized test names (test_foo[a-b]) aren't valid CMake target names.
+        basename = re.sub(r"\W", "_", request.node.name)
+        compiler = Compiler(tmp_path_factory, tmp_path, basename, None)
         compiler.before_test()
         yield compiler
         compiler.after_test()
