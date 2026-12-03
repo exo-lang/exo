@@ -634,7 +634,10 @@ class TypeChecker:
                     else:  # + or -
                         if lhs.type == T.index or rhs.type == T.index:
                             typ = T.index
-                        elif lhs.type.is_size() and rhs.type.is_size():
+                        elif lhs.type.is_size() or rhs.type.is_size():
+                            # As in Exo 1.0, size +/- int is size-typed.
+                            # The size type does not imply positivity;
+                            # boundscheck proves positivity where used as a size.
                             typ = T.plain_size
                         else:
                             typ = T.int
