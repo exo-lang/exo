@@ -1,0 +1,149 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1UI8C
+#define EXO_WIN_1UI8C
+struct exo_win_1ui8c {
+    const uint8_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1UI8
+#define EXO_WIN_1UI8
+struct exo_win_1ui8 {
+    uint8_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// add_ui8_512(
+//     n : size,
+//     A : ui8[n] @DRAM,
+//     B : ui8[n] @DRAM,
+//     C : ui8[n] @DRAM
+// )
+void add_ui8_512( void *ctxt, exo_control_t n, const uint8_t* A, const uint8_t* B, uint8_t* C );
+
+// sub_ui8_512(
+//     n : size,
+//     A : ui8[n] @DRAM,
+//     B : ui8[n] @DRAM,
+//     C : ui8[n] @DRAM
+// )
+void sub_ui8_512( void *ctxt, exo_control_t n, const uint8_t* A, const uint8_t* B, uint8_t* C );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+// add_ui8_512(
+//     n : size,
+//     A : ui8[n] @DRAM,
+//     B : ui8[n] @DRAM,
+//     C : ui8[n] @DRAM
+// )
+void add_ui8_512( void *ctxt, exo_control_t n, const uint8_t* A, const uint8_t* B, uint8_t* C ) {
+  EXO_ASSUME(n % 64 == 0);
+  for (exo_control_t io = 0; io < ((n) / (64)); io++) {
+    __m512i x;
+    __m512i y;
+    __m512i z[2];
+    x = _mm512_loadu_si512((const void*) (&A[(64 * io)]));
+    y = _mm512_loadu_si512((const void*) (&B[(64 * io)]));
+    z[1] = _mm512_add_epi8(x, y);
+    _mm512_storeu_si512((void*) (&C[(64 * io)]), z[1]);
+  }
+}
+
+
+/* relying on the following instruction..."
+avx_add(dst,x,y,dst=ui8, x=ui8, y=ui8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=ui8, src=ui8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=ui8, src=ui8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_sub(dst,x,y,dst=ui8, x=ui8, y=ui8, N=64)
+
+*/
+// sub_ui8_512(
+//     n : size,
+//     A : ui8[n] @DRAM,
+//     B : ui8[n] @DRAM,
+//     C : ui8[n] @DRAM
+// )
+void sub_ui8_512( void *ctxt, exo_control_t n, const uint8_t* A, const uint8_t* B, uint8_t* C ) {
+  EXO_ASSUME(n % 64 == 0);
+  for (exo_control_t io = 0; io < ((n) / (64)); io++) {
+    __m512i x;
+    __m512i y;
+    __m512i z[2];
+    x = _mm512_loadu_si512((const void*) (&A[(64 * io)]));
+    y = _mm512_loadu_si512((const void*) (&B[(64 * io)]));
+    z[1] = _mm512_sub_epi8(x, y);
+    _mm512_storeu_si512((void*) (&C[(64 * io)]), z[1]);
+  }
+}
+

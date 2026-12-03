@@ -1,0 +1,120 @@
+def scalar_add_f64_256(A: f64[4] @ DRAM, B: f64[4] @ DRAM, C: f64[4] @ DRAM):
+    a: f64[4] @ AVXReg(256, )
+    b: f64[4] @ AVXReg(256, )
+    c: f64[4] @ AVXReg(256, )
+    avx_loadu(a[0:4], A[0:4], dst=f64, src=f64, N=4)
+    avx_loadu(b[0:4], B[0:4], dst=f64, src=f64, N=4)
+    avx_add(c[0:4], a[0:4], b[0:4], dst=f64, x=f64, y=f64, N=4)
+    avx_storeu(C[0:4], c[0:4], dst=f64, src=f64, N=4)
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64C
+#define EXO_WIN_1F64C
+struct exo_win_1f64c {
+    const double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64
+#define EXO_WIN_1F64
+struct exo_win_1f64 {
+    double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// scalar_add_f64_256(
+//     A : f64[4] @DRAM,
+//     B : f64[4] @DRAM,
+//     C : f64[4] @DRAM
+// )
+void scalar_add_f64_256( void *ctxt, const double* A, const double* B, double* C );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(256,) */
+#include "immintrin.h"
+
+/* relying on the following instruction..."
+avx_add(dst,x,y,dst=f64, x=f64, y=f64, N=4)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f64, src=f64, N=4)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f64, src=f64, N=4)
+
+*/
+// scalar_add_f64_256(
+//     A : f64[4] @DRAM,
+//     B : f64[4] @DRAM,
+//     C : f64[4] @DRAM
+// )
+void scalar_add_f64_256( void *ctxt, const double* A, const double* B, double* C ) {
+  __m256d a;
+  __m256d b;
+  __m256d c;
+  a = _mm256_loadu_pd((&A[0]));
+  b = _mm256_loadu_pd((&B[0]));
+  c = _mm256_add_pd(a, b);
+  _mm256_storeu_pd((&C[0]), c);
+}
+

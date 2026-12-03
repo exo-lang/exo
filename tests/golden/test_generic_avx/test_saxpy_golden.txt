@@ -1,0 +1,187 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32C
+#define EXO_WIN_1F32C
+struct exo_win_1f32c {
+    const float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32
+#define EXO_WIN_1F32
+struct exo_win_1f32 {
+    float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64C
+#define EXO_WIN_1F64C
+struct exo_win_1f64c {
+    const double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64
+#define EXO_WIN_1F64
+struct exo_win_1f64 {
+    double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// saxpy_f32_512(
+//     n : size,
+//     a : f32 @DRAM,
+//     X : f32[n] @DRAM,
+//     Y : f32[n] @DRAM
+// )
+void saxpy_f32_512( void *ctxt, exo_control_t n, const float* a, const float* X, float* Y );
+
+// saxpy_f64_512(
+//     n : size,
+//     a : f64 @DRAM,
+//     X : f64[n] @DRAM,
+//     Y : f64[n] @DRAM
+// )
+void saxpy_f64_512( void *ctxt, exo_control_t n, const double* a, const double* X, double* Y );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=f64, src=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_fmadd(dst,x,y,dst=f32, x=f32, y=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_fmadd(dst,x,y,dst=f64, x=f64, y=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_loadu(dst,src,dst=f64, src=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f64, src=f64, N=8)
+
+*/
+// saxpy_f32_512(
+//     n : size,
+//     a : f32 @DRAM,
+//     X : f32[n] @DRAM,
+//     Y : f32[n] @DRAM
+// )
+void saxpy_f32_512( void *ctxt, exo_control_t n, const float* a, const float* X, float* Y ) {
+  EXO_ASSUME(n % 16 == 0);
+  __m512 av;
+  av = _mm512_set1_ps((a)[0]);
+  for (exo_control_t io = 0; io < ((n) / (16)); io++) {
+    __m512 xv;
+    __m512 yv;
+    xv = _mm512_loadu_ps((&X[(16 * io)]));
+    yv = _mm512_loadu_ps((&Y[(16 * io)]));
+    yv = _mm512_fmadd_ps(av, xv, yv);
+    _mm512_storeu_ps((&Y[(16 * io)]), yv);
+  }
+}
+
+// saxpy_f64_512(
+//     n : size,
+//     a : f64 @DRAM,
+//     X : f64[n] @DRAM,
+//     Y : f64[n] @DRAM
+// )
+void saxpy_f64_512( void *ctxt, exo_control_t n, const double* a, const double* X, double* Y ) {
+  EXO_ASSUME(n % 8 == 0);
+  __m512d av;
+  av = _mm512_set1_pd((a)[0]);
+  for (exo_control_t io = 0; io < ((n) / (8)); io++) {
+    __m512d xv;
+    __m512d yv;
+    xv = _mm512_loadu_pd((&X[(8 * io)]));
+    yv = _mm512_loadu_pd((&Y[(8 * io)]));
+    yv = _mm512_fmadd_pd(av, xv, yv);
+    _mm512_storeu_pd((&Y[(8 * io)]), yv);
+  }
+}
+

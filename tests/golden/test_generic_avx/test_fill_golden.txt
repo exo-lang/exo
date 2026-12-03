@@ -1,0 +1,323 @@
+#pragma once
+#ifndef TEST_H
+#define TEST_H
+
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifndef exo_control_t
+#define exo_control_t int_fast32_t
+#endif
+#if defined(__cplusplus)
+static_assert(~exo_control_t(0) < 0, "exo_control_t must be signed");
+#endif
+
+// Compiler feature macros adapted from Hedley (public domain)
+// https://github.com/nemequ/hedley
+
+#if defined(__has_builtin)
+#  define EXO_HAS_BUILTIN(builtin) __has_builtin(builtin)
+#else
+#  define EXO_HAS_BUILTIN(builtin) (0)
+#endif
+
+#if EXO_HAS_BUILTIN(__builtin_assume)
+#  define EXO_ASSUME(expr) __builtin_assume(expr)
+#elif EXO_HAS_BUILTIN(__builtin_unreachable)
+#  define EXO_ASSUME(expr) \
+      ((void)((expr) ? 1 : (__builtin_unreachable(), 1)))
+#else
+#  define EXO_ASSUME(expr) ((void)(expr))
+#endif
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Required by DRAM */
+#ifndef EXO_MEMORY_GLOBAL_DRAM
+#define EXO_MEMORY_GLOBAL_DRAM
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F32
+#define EXO_WIN_1F32
+struct exo_win_1f32 {
+    float * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1F64
+#define EXO_WIN_1F64
+struct exo_win_1f64 {
+    double * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1I32
+#define EXO_WIN_1I32
+struct exo_win_1i32 {
+    int32_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1I8
+#define EXO_WIN_1I8
+struct exo_win_1i8 {
+    int8_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1UI16
+#define EXO_WIN_1UI16
+struct exo_win_1ui16 {
+    uint16_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+/* Required by DRAM */
+#ifndef EXO_WIN_1UI8
+#define EXO_WIN_1UI8
+struct exo_win_1ui8 {
+    uint8_t * const data;
+    const exo_control_t strides[1];
+};
+#endif
+// fill_f32_512(
+//     Z : f32[16] @DRAM,
+//     S : f32[16] @DRAM,
+//     s : f32 @DRAM
+// )
+void fill_f32_512( void *ctxt, float* Z, float* S, const float* s );
+
+// fill_f64_512(
+//     Z : f64[8] @DRAM,
+//     S : f64[8] @DRAM,
+//     s : f64 @DRAM
+// )
+void fill_f64_512( void *ctxt, double* Z, double* S, const double* s );
+
+// fill_i32_512(
+//     Z : i32[16] @DRAM,
+//     S : i32[16] @DRAM,
+//     s : i32 @DRAM
+// )
+void fill_i32_512( void *ctxt, int32_t* Z, int32_t* S, const int32_t* s );
+
+// fill_i8_512(
+//     Z : i8[64] @DRAM,
+//     S : i8[64] @DRAM,
+//     s : i8 @DRAM
+// )
+void fill_i8_512( void *ctxt, int8_t* Z, int8_t* S, const int8_t* s );
+
+// fill_ui16_512(
+//     Z : ui16[32] @DRAM,
+//     S : ui16[32] @DRAM,
+//     s : ui16 @DRAM
+// )
+void fill_ui16_512( void *ctxt, uint16_t* Z, uint16_t* S, const uint16_t* s );
+
+// fill_ui8_512(
+//     Z : ui8[64] @DRAM,
+//     S : ui8[64] @DRAM,
+//     s : ui8 @DRAM
+// )
+void fill_ui8_512( void *ctxt, uint8_t* Z, uint8_t* S, const uint8_t* s );
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif  // TEST_H
+#include "test.h"
+
+/* Required by AVXReg(512,) */
+#include "immintrin.h"
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=f64, src=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=i32, src=i32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=i8, src=i8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=ui16, src=ui16, N=32)
+
+*/
+
+/* relying on the following instruction..."
+avx_broadcast(dst,src,dst=ui8, src=ui8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_setzero(dst,dst=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_setzero(dst,dst=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_setzero(dst,dst=i32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_setzero(dst,dst=i8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_setzero(dst,dst=ui16, N=32)
+
+*/
+
+/* relying on the following instruction..."
+avx_setzero(dst,dst=ui8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f32, src=f32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=f64, src=f64, N=8)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=i32, src=i32, N=16)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=i8, src=i8, N=64)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=ui16, src=ui16, N=32)
+
+*/
+
+/* relying on the following instruction..."
+avx_storeu(dst,src,dst=ui8, src=ui8, N=64)
+
+*/
+// fill_f32_512(
+//     Z : f32[16] @DRAM,
+//     S : f32[16] @DRAM,
+//     s : f32 @DRAM
+// )
+void fill_f32_512( void *ctxt, float* Z, float* S, const float* s ) {
+  __m512 z;
+  __m512 b;
+  z = _mm512_setzero_ps();
+  _mm512_storeu_ps((&Z[0]), z);
+  b = _mm512_set1_ps((s)[0]);
+  _mm512_storeu_ps((&S[0]), b);
+}
+
+// fill_f64_512(
+//     Z : f64[8] @DRAM,
+//     S : f64[8] @DRAM,
+//     s : f64 @DRAM
+// )
+void fill_f64_512( void *ctxt, double* Z, double* S, const double* s ) {
+  __m512d z;
+  __m512d b;
+  z = _mm512_setzero_pd();
+  _mm512_storeu_pd((&Z[0]), z);
+  b = _mm512_set1_pd((s)[0]);
+  _mm512_storeu_pd((&S[0]), b);
+}
+
+// fill_i32_512(
+//     Z : i32[16] @DRAM,
+//     S : i32[16] @DRAM,
+//     s : i32 @DRAM
+// )
+void fill_i32_512( void *ctxt, int32_t* Z, int32_t* S, const int32_t* s ) {
+  __m512i z;
+  __m512i b;
+  z = _mm512_setzero_si512();
+  _mm512_storeu_si512((void*) (&Z[0]), z);
+  b = _mm512_set1_epi32((s)[0]);
+  _mm512_storeu_si512((void*) (&S[0]), b);
+}
+
+// fill_i8_512(
+//     Z : i8[64] @DRAM,
+//     S : i8[64] @DRAM,
+//     s : i8 @DRAM
+// )
+void fill_i8_512( void *ctxt, int8_t* Z, int8_t* S, const int8_t* s ) {
+  __m512i z;
+  __m512i b;
+  z = _mm512_setzero_si512();
+  _mm512_storeu_si512((void*) (&Z[0]), z);
+  b = _mm512_set1_epi8((char) (s)[0]);
+  _mm512_storeu_si512((void*) (&S[0]), b);
+}
+
+// fill_ui16_512(
+//     Z : ui16[32] @DRAM,
+//     S : ui16[32] @DRAM,
+//     s : ui16 @DRAM
+// )
+void fill_ui16_512( void *ctxt, uint16_t* Z, uint16_t* S, const uint16_t* s ) {
+  __m512i z;
+  __m512i b;
+  z = _mm512_setzero_si512();
+  _mm512_storeu_si512((void*) (&Z[0]), z);
+  b = _mm512_set1_epi16((short) (s)[0]);
+  _mm512_storeu_si512((void*) (&S[0]), b);
+}
+
+// fill_ui8_512(
+//     Z : ui8[64] @DRAM,
+//     S : ui8[64] @DRAM,
+//     s : ui8 @DRAM
+// )
+void fill_ui8_512( void *ctxt, uint8_t* Z, uint8_t* S, const uint8_t* s ) {
+  __m512i z;
+  __m512i b;
+  z = _mm512_setzero_si512();
+  _mm512_storeu_si512((void*) (&Z[0]), z);
+  b = _mm512_set1_epi8((char) (s)[0]);
+  _mm512_storeu_si512((void*) (&S[0]), b);
+}
+
