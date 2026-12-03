@@ -6,7 +6,7 @@ TODO consider moving random factoids into `endgame_exo` documentation.
 
 ## Overview
 
-Exo is a domain-specific language for writing high-performance hardware-accelerated code. It uses a scheduling language approach where you write high-level Exo code using the `@proc` decorator and apply scheduling transformations to generate optimized C/CUDA code.
+Exo is a domain-specific language for writing high-performance hardware-accelerated code. It uses a scheduling language approach where you write high-level Exo code using the `@proc` decorator and apply scheduling transformations to generate optimized C code.
 
 ## Build and Development Commands
 
@@ -31,8 +31,7 @@ Save the whole log to a file plus a junit report, then read the report:
 ```bash
 python3 -m pytest -q -rfE tests/ --junitxml=$OUT/junit.xml > $OUT/pytest_full.log 2>&1
 ```
-* Don't pipe pytest into `tail`/`head`. The CUDA tests print lots of "Debug output:" lines, and pytest's summary line gets interleaved and lost, so the run has to be repeated.
-  Piping into `tail` also hides pytest's exit code.
+* Don't pipe pytest into `tail`/`head`: it hides pytest's exit code.
 * `pytest-xdist` is not installed, so don't use `-n`.
 * Use `--update-golden` to regenerate goldens, then review the golden diff.
 
@@ -54,14 +53,13 @@ pre-commit run black --files path/to/changed_file.py ...
 Code inside `# fmt: off` / `# fmt: on` (e.g. long `@proc` bodies) is left alone.
 Reformatting can shift source line numbers that appear in goldens,
 so the few tests that have this issue disable the auto-formatter.
-(`test_3cycle_mbarrier` goldens are known to be line-number sensitive).
 
 ## Architecture
 
 ### Compiler Pipeline
 ```
 Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
-    → Scheduling Transformations → Code Generation → C/CUDA
+    → Scheduling Transformations → Code Generation → C
 ```
 
 ### Source Structure (`src/exo/`)
@@ -72,9 +70,10 @@ Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
    `@extclass(LoopIR.typename) def fname...` injects a member function `fname` into the `LoopIR.typename` class.
    NOTE: ADT nodes (and loop modes) support a `node.update(foo=bar)` member function.
    This returns a **copy** of `node` modified so its `foo` attribute has value `bar`.
-- `core/memory.py`: Memory abstraction framework (DRAM, GPU memory types, registers)
+- `core/memory.py`: Memory abstraction framework (`Memory`, DRAM, `memory_template`)
 - `core/instr_class.py`: Instruction template framework with `@instr` decorator
 - `core/configs.py`: Configuration objects for parameterizing generated code
+- `core/loop_modes.py`: `LoopMode` base class machinery, `loop_mode_dict` registry, seq, par.
 
 **Frontend:**
 - `frontend/pyparser.py`: Converts Python `@proc` functions to UAST
@@ -89,24 +88,13 @@ Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
 - `rewrite/LoopIR_unification.py`: Equivalence checking
 
 **Backend:**
-- `backend/LoopIR_compiler.py`: C/CUDA code generation
+- `backend/LoopIR_compiler.py`: C code generation
 
 **Platform Targets:**
-- `platforms/cuda.py`: CUDA backend (gmem, smem, warp intrinsics)
 - `platforms/x86.py`: AVX2/AVX512 intrinsics
 - `platforms/neon.py`: ARM NEON SIMD
 - `platforms/rvv.py`: RISC-V Vector Extension
 - `platforms/gemmini.py`: Gemmini accelerator
-- `platforms/Sm80.py`, `platforms/Sm90.py`: GPU-specific (A100, H100)
-
-**Spork Extensions (Exo 2.0 GPU/threading):**
-- `spork/timelines.py`: Timeline abstraction for GPU execution ordering
-- `spork/sync_types.py`: Synchronization primitives (barriers, arrive, await)
-- `core/loop_modes.py`: `LoopMode` base class machinery, `loop_mode_dict` registry, seq, par.
-  Must not import from `spork`.
-- `spork/cuda_loop_modes.py`: GPU loop modes (cuda_tasks, cuda_threads) and internal `_Codegen*` loop modes.
-  Import only where these are actually needed.
-- `spork/coll_algebra.py`: Collective operation algebra
 
 **User API:**
 - `API.py`, `API_*.py`: User-facing decorators (`@proc`, `@instr`, `@config`)
@@ -120,7 +108,6 @@ Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
 - `test_codegen.py`: Code generation
 - `test_cursors.py`: Cursor navigation
 - `test_x86.py`, `test_neon.py`, `test_rvv.py`: Platform-specific tests
-- `cuda/`: CUDA-specific tests
 - `amx/`: Intel AMX tests
 - `golden/`: Expected outputs for golden tests
 
@@ -136,69 +123,31 @@ Future maintainers may change this rule.
 
 ### Key Patterns
 
-**Writing a Procedure:**
+**Writing a Procedure** (must be in a source file; the parser reads the function's source):
 ```python
+from __future__ import annotations
 from exo import *
+from exo.stdlib.scheduling import *
 
 @proc
 def my_kernel(n: size, A: f32[n], B: f32[n]):
+    assert n % 8 == 0
     for i in seq(0, n):
         B[i] = A[i] * 2.0
 ```
 
-**Scheduling:**
+**Scheduling:** scheduling operations are free functions that return a new `Procedure`.
 ```python
 p = my_kernel
-p = p.split('i', 8, ['io', 'ii'], perfect=True)
-p = p.reorder('ii', 'io')
+p = divide_loop(p, "i", 8, ["io", "ii"], perfect=True)
+p = reorder_loops(p, "io ii")  # now ii is the outer loop
 ```
 
 **Cursor Navigation:**
 ```python
-cursor = p.find('for io in _:_')
-p = p.parallelize(cursor)
+cursor = p.find_loop("ii")  # or p.find("for ii in _: _")
+p = parallelize_loop(p, cursor)
 ```
-
-### Distributed Memory Concepts
-
-TODO: reconcile any contradictions with `spork_b` docs.
-Almost certainly, the docs are what are actually correct.
-
-**Permitted index expression**: A plain read of:
-1. A **required iterator** (cuda_threads iterator with tile_count > 1 and thread_pitch != 0), OR
-2. A cuda_threads iterator with **0 thread pitch** (tile_count = 1, e.g., `cuda_threads(0, 1, unit=...)`)
-
-The 0-thread-pitch iterators are no-ops for distribution - they're permitted but not required.
-
-**Thread pitch**: The difference in thread indices between consecutive loop iterations:
-- `cuda_threads(0, N)` with no unit: pitch = 1
-- `cuda_threads(0, N, unit=cuda_warp)`: pitch = 32
-- `cuda_threads(0, N, unit=cuda_warpgroup)`: pitch = 128
-- `cuda_threads(0, N, unit=cuda_cta_in_cluster)`: pitch = blockDim
-
-**Native unit**: Memory types have a native collective unit that determines distribution requirements:
-- `CudaRmem`: native unit is `cuda_thread` (must subdivide to individual threads)
-- `CudaSmemLinear`: native unit is `cuda_cta_in_cluster` (can distribute by CTA in cluster)
-
-**Common distributed memory errors**:
-| Error Message | Cause |
-|--------------|-------|
-| `Expected single variable name, not X` | Index is expression/constant, not plain variable |
-| `Expected cuda_threads-loop iterator, not X` | Index variable is from seq loop, not cuda_threads |
-| `X.tile_count = N; must be M` | Iterator range doesn't match array dimension |
-| `Missing subdivision on dims[N]` | Memory's native unit requires finer thread distribution |
-| `X.thread_pitch (A) != Y.thread_pitch (B)` | Inconsistent thread pitches across usages |
-
-## Documentation Resources
-
-### AI-Optimized Spork Documentation
-The Exo-GPU (Spork) documentation is available in an AI-friendly format at `../spork/docs/spork_b/`. This documentation is structured for optimal context window usage:
-
-- **Sections and definitions**: Stored in `*.tex` files (one per section/definition)
-- **Code listings**: Plain text code stored in `*.0.txt` files (preferred for reading)
-- **LaTeX-formatted code**: `*.0.tex` files (avoid reading - hard to parse, auto-generated)
-
-When looking up Spork concepts (e.g., "Split Barrier Basic Requirements", sync-tl semantics, barrier mechanisms), check this documentation directory for the relevant `.tex` and `.0.txt` files.
 
 ## Dependencies
 
