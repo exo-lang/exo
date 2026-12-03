@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import List, Set, Dict, Type, Tuple
+from typing import List, Set, Dict, Type, Tuple, Union
 from ..core.prelude import Sym
 from ..core.LoopIR import LoopIR
 
@@ -16,13 +16,13 @@ from ..core.memory import (
 # Memory Analysis Pass
 
 
-dataclass(slots=True, init=False)
-
-
+@dataclass(slots=True, init=False)
 class MemoryAnalysis:
     mem_env: Dict[Sym, Type[Memory]]
     window_alias: Dict[Sym, Sym]
-    memo: Dict[int, Set[Sym]]
+    # Keyed by id(node): used_e caches Set[Sym] for exprs;
+    # used_s_tags caches (used Syms, FreePoolTags) for stmts.
+    memo: Dict[int, Union[Set[Sym], Tuple[Set[Sym], Set[FreePoolTag]]]]
 
     def __init__(self):
         self.mem_env = {}

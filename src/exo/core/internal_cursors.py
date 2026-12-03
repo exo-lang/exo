@@ -111,7 +111,7 @@ class Cursor(ABC):
     # Protected path / mutation helpers
     # ------------------------------------------------------------------------ #
 
-    def _local_forward(self, new_root, fwd_node, fwd_block, *, require_leaf=False):
+    def _local_forward(self, new_root, fwd_node, fwd_block):
         """
         Creates a forwarding function for "local" edits to the AST.
         Here, local means that all affected nodes share a common LCA,
@@ -335,7 +335,7 @@ class Block(Cursor):
 
             return [(attr, range(idx_update(rng.start), idx_update(rng.stop)))]
 
-        return self._local_forward(new_proc, fwd_node, fwd_block, require_leaf=True)
+        return self._local_forward(new_proc, fwd_node, fwd_block)
 
     def _delete(self):
         """
