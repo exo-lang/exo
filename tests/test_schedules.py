@@ -3861,6 +3861,36 @@ def test_join_loops_fail_body_len():
     # The message should give the tightest stmt possible, not the for j loop.
 
 
+def test_join_loops_fail_loop_mode():
+    """Inner loops that differ only in loop mode (seq vs par) must not match."""
+
+    def mkproc(fail):
+        @proc
+        def foo(n: size, x: f32[100]):
+            for i in seq(0, 2):
+                for j in seq(0, 100):
+                    x[j] += 2
+            for i in seq(2, 4):
+                if fail:
+                    for j in par(0, 100):
+                        x[j] += 2
+                else:
+                    for j in seq(0, 100):
+                        x[j] += 2
+
+        return simplify(foo)
+
+    foo = mkproc(False)
+    join_loops(foo, foo.find_loop("i"), foo.find_loop("i #1"))
+
+    foo = mkproc(True)
+    with pytest.raises(SchedulingError) as exc:
+        join_loops(foo, foo.find_loop("i"), foo.find_loop("i #1"))
+    msg = str(exc.value)
+    assert "s1: for j in seq(0, 100):" in msg
+    assert "s2: for j in par(0, 100):" in msg
+
+
 def test_replace_once(golden):
     @proc
     def bar(src: f32[8] @ DRAM):

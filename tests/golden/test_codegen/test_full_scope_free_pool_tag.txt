@@ -1,0 +1,31 @@
+#include "test.h"
+
+/* Required by FullScopeTestMemory */
+#ifndef EXO_MEMORY_GLOBAL_FullScopeTestMemory
+#define EXO_MEMORY_GLOBAL_FullScopeTestMemory
+#include <stdio.h>
+#include <stdlib.h>
+
+#endif
+// foo(
+//     x : f32[8] @DRAM
+// )
+void foo( void *ctxt, float* x ) {
+  float *a = (float*) malloc(8 * sizeof(*a));
+  float *b = (float*) malloc(8 * sizeof(*b));
+  for (exo_control_t i = 0; i < 8; i++) {
+    a[i] = x[i];
+  }
+  for (exo_control_t i = 0; i < 8; i++) {
+    b[i] = a[i];
+  }
+  for (exo_control_t i = 0; i < 8; i++) {
+    x[i] = b[i];
+  }
+  free(b);
+  for (exo_control_t i = 0; i < 8; i++) {
+    x[i] += 1.0f;
+  }
+  free(a);
+}
+

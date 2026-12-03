@@ -1036,6 +1036,43 @@ def test_memory_recursive_mangled_name():
     assert name == "MemoryRec_1"
 
 
+class FullScopeTestMemory(DRAM):
+    """Test-only memory; no in-tree memory uses full_scope_free_pool_tag."""
+
+    @classmethod
+    def free_pool_tag(cls):
+        from exo.core.memory import full_scope_free_pool_tag
+
+        return full_scope_free_pool_tag
+
+
+def test_full_scope_free_pool_tag(golden):
+    """A full_scope_free_pool_tag buffer is freed at the end of its scope,
+    not right after its last use (unlike the DRAM buffer b)."""
+
+    @proc
+    def foo(x: f32[8]):
+        a: f32[8] @ FullScopeTestMemory
+        b: f32[8] @ DRAM
+        for i in seq(0, 8):
+            a[i] = x[i]
+        for i in seq(0, 8):
+            b[i] = a[i]
+        for i in seq(0, 8):
+            x[i] = b[i]
+        for i in seq(0, 8):
+            x[i] += 1.0
+
+    c_file, _ = compile_procs_to_strings([foo], "test.h")
+    assert c_file == golden
+
+    lines = [line.strip() for line in c_file.split("\n")]
+    free_a = lines.index("free(a);")
+    free_b = lines.index("free(b);")
+    last_reduce = max(i for i, line in enumerate(lines) if "+=" in line)
+    assert free_b < last_reduce < free_a
+
+
 def test_infinity(compiler):
     from exo.scalars import inf
     from math import isinf
