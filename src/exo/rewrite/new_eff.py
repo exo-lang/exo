@@ -335,12 +335,7 @@ def lift_e(e):
         strides = [A.Stride(e.name, i, T.stride, e.srcinfo) for i in range(len(e.idx))]
         return AWin(e.name, [lift_w(w) for w in e.idx], strides)
     else:
-        if (
-            e.type.is_indexable()
-            or e.type.is_stridable()
-            or e.type == T.bool
-            or e.type == T.with_context
-        ):
+        if e.type.is_indexable() or e.type.is_stridable() or e.type == T.bool:
             if isinstance(e, LoopIR.Read):
                 assert len(e.idx) == 0
                 return A.Var(e.name, e.type, e.srcinfo)
@@ -1194,7 +1189,7 @@ def stmts_effs(stmts):
             effs += [E.Alloc(s.name, len(s.type.shape()))]
         elif isinstance(s, LoopIR.WindowStmt):
             effs += expr_effs(s.rhs)
-        elif isinstance(s, (LoopIR.Free, LoopIR.Pass, LoopIR.SyncStmt)):
+        elif isinstance(s, (LoopIR.Free, LoopIR.Pass)):
             pass
         else:
             assert False, f"bad case: {type(s)}"

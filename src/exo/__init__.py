@@ -10,7 +10,6 @@ from .API import (
     InstrInfo,
     config,
     ExoType,
-    ring_buffer_by,
 )
 from .rewrite.LoopIR_scheduling import SchedulingError
 from .frontend.parse_fragment import ParseFragmentError
@@ -25,11 +24,6 @@ from .core.memory import (
 from .core.extern import Extern
 
 from . import stdlib
-
-from .spork.coll_algebra import standalone_thread
-
-# Registers cuda_tasks, cuda_threads, etc. in loop_mode_dict for the parser
-from .spork import cuda_loop_modes
 
 __version__ = "1.0.0"
 
@@ -56,6 +50,4 @@ __all__ = [
     #
     "stdlib",
     "ExoType",
-    "standalone_thread",
-    "ring_buffer_by",
 ]

@@ -21,14 +21,6 @@ class UtilInjector:
         """Add header file to generated C code"""
         raise NotImplementedError()
 
-    def add_cu_util(self, code):
-        """Add CUDA utility to appear before your code"""
-        raise NotImplementedError()
-
-    def add_cu_include(self, header_name):
-        """Add header file to generated CUDA code"""
-        raise NotImplementedError()
-
 
 @dataclass(slots=True, init=False)
 class WindowFeatures:

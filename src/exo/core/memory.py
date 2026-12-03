@@ -23,19 +23,6 @@ import inspect
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional, Set, Type, Dict
-from ..spork.timelines import (
-    Instr_tl,
-    cpu_in_order_instr,
-    cpu_cuda_stream_instr,
-    DeviceScope,
-    InstrQuals,
-    cpu_basic_device,
-    Qual_tl,
-    QualMaskClass,
-    cpu_in_order_qual,
-    cpu_cuda_stream_qual,
-)
-from ..spork.coll_algebra import standalone_thread
 from .prelude import ScalarInfo
 from .c_window import (
     WindowEncoder,
@@ -162,7 +149,6 @@ class FreePoolTag:
 
 
 full_scope_free_pool_tag = FreePoolTag("full_scope_free_pool_tag")
-cuda_smem_free_pool_tag = FreePoolTag("cuda_smem_free_pool_tag")
 
 
 def generate_offset(indices, strides):
@@ -279,32 +265,6 @@ class MemWin(ABC):
         )
 
     @classmethod
-    def mutate_unit(cls) -> CollUnit:
-        """Assign/Reduce to memory must occur at mutate_unit-scope"""
-        return standalone_thread
-
-    @classmethod
-    def device_permission(cls, device: DeviceScope, instr_tl: Instr_tl):
-        """For a given DeviceScope + Instr_tl return a string of permission letters.
-
-        r: read
-        w: write
-        c: create (allocate Memory or create SpecialWindow)
-
-        The syntax similar to e.g. "rw" for opening a file
-        NB for now, we expect 'r' if 'w' is given (i.e. no write-only mems)
-
-        For non-instr access, whether a Read/Assign/Reduce will
-        actually compile additionally depends on the
-        can_read/write/reduce member functions.
-
-        """
-        if device == cpu_basic_device:
-            return "rwc"
-        else:
-            return ""
-
-    @classmethod
     def packed_tensor_shape(cls, scalar_info: ScalarInfo) -> List[int]:
         """Define the packed dimensions of an allocation (default, 0 dims)
 
@@ -384,77 +344,12 @@ class MemWin(ABC):
         args = WindowIndexerArgs(scalar_info, n_dims, const, sname)
         return cls._exo_window_indexer_type(args)
 
-    @classmethod
-    def wrapped_smem_type(cls):
-        """Do not override; used in the compiler internally"""
-        return cls
-
-    @classmethod
-    def get_pre_arrive(cls):
-        return 0
-
-    @classmethod
-    def qual_mask_class(cls) -> QualMaskClass:
-        """Mask class of all qual-tl applicable to this memory type.
-
-        Must be implemented by memory types that are not sync_exempt().
-        See Qual_tl docstring."""
-        raise NotImplementedError(f"{cls.name()}.qual_mask_class()")
-
-    @classmethod
-    def make_qual_tl_mask(cls):
-        """Do not override; all qual-tl with mask class qual_mask_class()"""
-        mask_class = cls.qual_mask_class()
-        bits = Qual_tl.get_mask_class_bits(mask_class)
-        for v in cls.qual_tl_dict.values():
-            assert (Qual_tl.make_bits(v) & ~bits) == 0, (
-                f"{cls.name()}: qual_tl_dict has qual-tl {list(v)} "
-                f"outside mask class {mask_class}"
-            )
-        return bits
-
-    @classmethod
-    def swizzle_period(cls) -> int:
-        return 1
-
 
 class AllocableMemWin(MemWin):
     @classmethod
     def free_pool_tag(cls) -> Optional[FreePoolTag]:
         """See FreePoolTag documentation."""
         return None
-
-    @classmethod
-    def sync_exempt(cls) -> bool:
-        """No SyncEnv checks in spork abstract machine model if True."""
-        return True
-
-    @classmethod
-    def is_cuda_smem(cls) -> bool:
-        """Somewhat "temporary", for special cases in sync_check and CollAnalysis"""
-        return False
-
-    """Defines per-instr qual-tl used to access a parameter (value @ mem)
-
-    with q = mem.qual_tl_dict[instr_tl] (instr_tl configured per-instr),
-    q: InstrQuals gives the initial qual-tl and precondition qual-tls.
-    NB atomic qual-tls are defined per-instruction instead.
-
-    The qual-tl mask is the union of all qual-tl that are used as a value
-    for any instr-tl key.
-
-    NOTE: the qual-tl is evaluated based on the memory type of the
-    caller's input (actual parameter), not the memory type declared in
-    the callee instruction (formal parameter).
-
-    This is needed to handle MemWin inheritance correctly.
-
-    """
-    qual_tl_dict: Dict[Instr_tl, InstrQuals]
-    qual_tl_dict = {
-        cpu_in_order_instr: InstrQuals(cpu_in_order_qual),
-        cpu_cuda_stream_instr: InstrQuals(cpu_cuda_stream_qual),
-    }
 
 
 class Memory(AllocableMemWin):
@@ -474,59 +369,6 @@ class Memory(AllocableMemWin):
         raise NotImplementedError()
 
 
-@dataclass(slots=True)
-class BarrierMechanismTraits:
-    """Bare minimum vocab to describe valid barrier usage patterns
-
-    Describes differences between cudaEvent_t, commit_group, mbarrier
-    to parts of the codebase that are not deeply connected to
-    CUDA. Re-think if we externalize.
-
-    Instr_tl and CollTiling are to be handled by barrier lowering code.
-    """
-
-    # N = 1 always for an Arrive as of 2025-06-27
-    # N >= 0 for Await as of 2026-04-02 Hamster changes
-    zero_await_N: bool = True  # Require N == 0 if true
-
-    # Allow : in Arrive trailing queue barrier expr
-    supports_arrive_multicast: bool = False
-
-    # All Arrive statements must have the same thread count.
-    consistent_arrive_thread_count: bool = False
-
-    # Sync-check expected arrive count of each barrier array element, checked by
-    # every Await (forward progress) and at the end of the element's lifetime.
-    #   expect_one_arrive: exactly 1 Arrive (each Arrive adds 1).
-    #   mbarrier_arrive_count: literal mbarrier count; each Arrive adds its thread count
-    #     to each target, and the expected count is the mbarrier.init count
-    #     (DistributedAllocState.mbarrier_expected_arrive_count).
-    expect_one_arrive: bool = False
-    mbarrier_arrive_count: bool = False
-    # Sync-check allows exactly one await in the lifetime of each barrier array element.
-    one_shot_await: bool = False
-
-    negative_await_N: bool = False  # TODO remove
-
-
-class BarrierMechanism(AllocableMemWin):
-    """MemWin type for backing barrier allocations
-
-    The user parameterizes barrier allocations with `@ type`, in a manner
-    similar to memory type annotations. The type must be one of the
-    subclasses of BarrierMechanism already defined by the Exo stdlib.
-
-    Unlike memory, we currently do not have an interface for externalizing
-    barrier types. Much of the logic is by-cases within the Exo->C compiler.
-    So don't subclass this yourself (unless you plan to modify the compiler).
-
-    """
-
-    @classmethod
-    def traits(cls) -> BarrierMechanismTraits:
-        raise NotImplementedError()
-
-
 class SpecialWindow(MemWin):
     _exo_window_encoder_type: Optional[Type[WindowEncoder]] = None
     _exo_window_indexer_type: Optional[Type[WindowIndexer]] = None
@@ -537,27 +379,13 @@ class SpecialWindow(MemWin):
         """Return memory type expected as input to window statement"""
         raise NotImplementedError()
 
-    @classmethod
-    def sync_exempt(cls) -> bool:
-        # Originally we were supposed to check if something is sync exempt
-        # based on the memory type of the underlying tensor referenced.
-        # However, this fails if a SpecialWindow is passed through a proc
-        # boundary. So we have this fallback. As of now, it's undefined
-        # what happens if this disagrees with the underlying Memory
-        # (due e.g. to inheritance)
-        return cls.source_memory_type().sync_exempt()
-
-    @classmethod
-    def qual_mask_class(cls) -> QualMaskClass:
-        return cls.source_memory_type().qual_mask_class()
-
     # Remember to implement everything in base class MemWin as well
 
 
 # ----------- TEMPLATE SYSTEM -------------
 
 
-def memwin_template(class_factory, *, is_smem_wrapper=False):
+def memwin_template(class_factory):
     """Wrapper for creating MemWin types parameterized on a tuple of args.
 
     The name of the generated class will look like a function call
@@ -615,11 +443,6 @@ def memwin_template(class_factory, *, is_smem_wrapper=False):
                 # If class_factory calls class_factory, the outer
                 # class_factory will pass through the cls unchanged.
                 pass
-            elif is_smem_wrapper:
-                # Hacky, we try to hide the existence of the CUDA Smem wrapper
-                wrapped = cls.wrapped_smem_type()
-                _memwin_template_names[cls] = wrapped.name()
-                _memwin_template_base_names[cls] = wrapped.base_name()
             else:
                 # Common case
                 cls_name = f"{class_factory.__name__}{parameters}"

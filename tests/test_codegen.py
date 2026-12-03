@@ -19,7 +19,6 @@ from exo.libs.memories import (
 )
 from exo.libs.externs import *
 from exo.stdlib.scheduling import *
-from exo.platforms.cuda import *
 
 mock_registers = 0
 
@@ -958,39 +957,27 @@ def test_proc_name_collision(compiler):
 
 
 @instr
-class cuda_test_instr:
+class utils_test_instr:
     def behavior():
         pass
 
     def instance(self):
-        self.instr_tl = cuda_in_order
-        self.coll_unit = cuda_cta_in_cluster
-        self.c_utils = ["// CudaTestInstr c_utils"]
-        self.cu_utils = ["// CudaTestInstr cu_utils"]
-        self.c_includes = ["CudaTestInstr_c_includes.h"]
-        self.cu_includes = ["CudaTestInstr_cu_includes.h"]
+        self.c_utils = ["// UtilsTestInstr c_utils"]
+        self.c_includes = ["UtilsTestInstr_c_includes.h"]
 
     def codegen(self, args):
         return []
 
 
-def test_instr_utils(compiler):
+def test_instr_utils():
     @proc
     def foo():
-        with CudaDeviceFunction(blockDim=128):
-            for task in cuda_tasks(0, 1):
-                cuda_test_instr()
+        utils_test_instr()
 
-    src = compiler.cuda_cpu_test(lambda: foo)
-    print(src.c_src)
-    assert "// CudaTestInstr c_utils" in src.c_src
-    assert "// CudaTestInstr c_utils" not in src.cuh_src
-    assert "// CudaTestInstr cu_utils" in src.cuh_src
-    assert "// CudaTestInstr cu_utils" not in src.c_src
-    assert "#include <CudaTestInstr_c_includes.h>" in src.c_src
-    assert "#include <CudaTestInstr_c_includes.h>" not in src.cuh_src
-    assert "#include <CudaTestInstr_cu_includes.h>" not in src.c_src
-    assert "#include <CudaTestInstr_cu_includes.h>" in src.cuh_src
+    c_src, h_src = compile_procs_to_strings([foo], "foo.h")
+    assert "// UtilsTestInstr c_utils" in c_src
+    assert "#include <UtilsTestInstr_c_includes.h>" in c_src
+    assert "UtilsTestInstr" not in h_src
 
 
 class NameCollisionMemory(DRAM):

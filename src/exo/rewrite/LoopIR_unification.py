@@ -582,7 +582,7 @@ class BufVar:
                     idx.append(LoopIR.Interval(lo, hi, srcinfo))
                     win_shape.append(subtract(hi, lo))
 
-            as_tensor = T.Tensor(win_shape, True, buf_typ.basetype(), None)
+            as_tensor = T.Tensor(win_shape, True, buf_typ.basetype())
             w_typ = T.Window(buf_typ, as_tensor, buf, idx)
             return LoopIR.WindowExpr(buf, idx, w_typ, srcinfo)
 
@@ -904,7 +904,7 @@ class Unification:
                     f"with Writeconfig '{be.config.name()}.{be.field}'"
                 )
             self.unify_e(ps.rhs, bs.rhs)
-        elif isinstance(ps, (LoopIR.Pass, LoopIR.SyncStmt)):
+        elif isinstance(ps, LoopIR.Pass):
             pass
         elif isinstance(ps, LoopIR.If):
             self.unify_e(ps.cond, bs.cond)

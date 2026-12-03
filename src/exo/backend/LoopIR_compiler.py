@@ -32,7 +32,6 @@ from ..core.memory import (
     AllocableMemWin,
     Memory,
     SpecialWindow,
-    BarrierMechanism,
     DRAM,
     StaticMemory,
 )
@@ -49,32 +48,9 @@ from ..core.prelude import *
 from .win_analysis import WindowAnalysis
 from ..rewrite.range_analysis import IndexRangeEnvironment
 
-from ..spork.async_config import (
-    BaseAsyncConfig,
-    CudaDeviceFunction,
-    DeviceScopeAnalysis,
-)
-from ..spork.base_with_context import (
-    BaseWithContext,
-    is_if_holding_with,
-)
-from ..spork.ext_with_context import ExtWithContext
 from ..core.loop_modes import LoopMode, Seq, Par
-from ..spork.cuda_loop_modes import _CodegenPar, _CodegenNamedWarps, CudaTasks
-from ..spork.barrier_usage import BarrierUsage, BarrierUsageAnalysis, SyncInfo
-from ..spork import timelines
-from ..spork.cuda_backend import loopir_lower_cuda, h_snippet_for_cuda
-from ..spork import excut
-from ..spork.coll_analysis import CollAnalysis
 
-from .compiler_fwd import (
-    BackendChecks,
-    SporkLoweringCtx,
-    SyncCodegenCtx,
-    dataptr_name,
-    cuda_tasks_lo_cname,
-    cuda_tasks_hi_cname,
-)
+from .compiler_fwd import BackendChecks, dataptr_name
 
 
 def sanitize_str(s):
@@ -140,18 +116,6 @@ def run_backend_checks(
         mem_analysis = MemoryAnalysis()
         p = mem_analysis.run(p)
         after_mem_analysis = p
-        device_analysis = DeviceScopeAnalysis()
-        p = device_analysis.run(p)
-
-        barrier_uses = None
-        proc_uses_cuda = timelines.cuda_basic_device in device_analysis.devices_seen
-        want_gpu_analysis = proc_uses_cuda or device_analysis.contains_sync
-        coll_analysis = None
-
-        if want_gpu_analysis:
-            # Don't force non-CUDA Exo users to waste time here
-            barrier_usage_analysis = BarrierUsageAnalysis(p)
-            barrier_uses = barrier_usage_analysis.uses
 
         debug_log.log(p.name, "analysis", p, preferred=True)
     except AssertionError:
@@ -162,29 +126,12 @@ def run_backend_checks(
         debug_log.log(p.name, f"analysis", p, preferred=True)
         raise
 
-    if want_gpu_analysis:
-        try:
-            # Don't force non-CUDA Exo users to waste time here
-            coll_analysis = CollAnalysis(
-                mem_analysis, barrier_usage_analysis, debug_log
-            )
-            p = coll_analysis.run(p)
-            debug_log.log(p.name, "coll_analysis", p)
-        except AssertionError:
-            raise
-        except Exception as exc:
-            debug_log.remark(p.name, str(exc))
-            raise
-
     value = BackendChecks(
         debug_log,
         original_p,
         after_mem_analysis,
         p,
-        proc_uses_cuda,
         mem_analysis.mem_env,
-        barrier_uses,
-        coll_analysis,
     )
     # original_p must be kept alive in BackendChecks to keep id key valid
     assert key[0] == id(original_p)
@@ -303,17 +250,9 @@ class UtilInjectorImpl(UtilInjector):
     tag: str
     tagged_c_utils: List[Tuple[str, str]]  # (name, c_util)
     tagged_c_includes: List[Tuple[str, str]]  # (name, header name)
-    tagged_cu_utils: List[Tuple[str, str]]  # (name, cu_util)
-    tagged_cu_includes: List[Tuple[str, str]]  # (name, header name)
 
     def with_tag(self, new_tag):
-        return UtilInjectorImpl(
-            new_tag,
-            self.tagged_c_utils,
-            self.tagged_c_includes,
-            self.tagged_cu_utils,
-            self.tagged_cu_includes,
-        )
+        return UtilInjectorImpl(new_tag, self.tagged_c_utils, self.tagged_c_includes)
 
     def add_c_util(self, code):
         """Add snippet of C code at global scope to appear before your code"""
@@ -322,14 +261,6 @@ class UtilInjectorImpl(UtilInjector):
     def add_c_include(self, header_name):
         """Add header file to generated C code"""
         self.tagged_c_includes.append((self.tag, header_name))
-
-    def add_cu_util(self, code):
-        """Add CUDA utility to appear before your code"""
-        self.tagged_cu_utils.append((self.tag, code))
-
-    def add_cu_include(self, header_name):
-        """Add header file to generated CUDA code"""
-        self.tagged_cu_includes.append((self.tag, header_name))
 
 
 # --------------------------------------------------------------------------- #
@@ -345,8 +276,7 @@ def run_compile(
     debug_log: Optional[BaseCompilerDebugLog] = None,
 ):
     lib_name = sanitize_str(file_stem)
-    fwd_decls, body, ext_lines = ext_compile_to_strings(lib_name, proc_list, debug_log)
-    used_cuda = "cu" in ext_lines
+    fwd_decls, body = ext_compile_to_strings(lib_name, proc_list, debug_log)
 
     source = f'#include "{file_stem}.h"\n\n{body}'
 
@@ -360,34 +290,7 @@ def run_compile(
 #endif  // {header_guard}
 """
 
-    ext_snippets = {"c": source, "h": header}
-
-    # Gather any non .c, .h files
-    for ext, lines in ext_lines.items():
-        if ext == "c" or ext == "h":
-            continue
-        elif ext == "cuh":
-            cuh_lines = ["#pragma once"]
-            cuh_lines.append(f'#include "{file_stem}.h"')
-            cuh_lines.append("#if EXO_EXCUT_bENABLE_LOG")
-            cuh_lines.append(f'#include "{file_stem}.excut_str_table"')
-            cuh_lines.append("#endif")
-            cuh_lines.extend(lines)  # Most of the code
-            text = "\n".join(cuh_lines)
-        elif ext == "cu":
-            text = "\n".join([f'#include "{file_stem}.cuh"'] + lines)
-        else:
-            # A bit crappy we have per-file-extension logic here.
-            assert "Add case for file extension"
-        ext_snippets[ext] = text
-
-    # excut stuff for CUDA tests
-    if used_cuda:
-        ext_snippets["excut_str_table"] = excut.generate_excut_str_table_header(
-            f"exo_CudaUtil_{lib_name}"
-        )
-
-    return ext_snippets
+    return {"c": source, "h": header}
 
 
 _static_helpers = {
@@ -402,18 +305,9 @@ _static_helpers = {
 }
 
 
-def join_ext_lines(lines):
-    if lines:
-        return "\n".join(["\n"] + lines + ["\n"])
-    else:
-        return ""
-
-
 def compile_to_strings(lib_name, proc_list):
-    """Legacy wrapper, for procs that don't generate extension files"""
-    header, body, ext = ext_compile_to_strings(lib_name, proc_list)
-    assert not ext
-    return header, body
+    """Legacy wrapper"""
+    return ext_compile_to_strings(lib_name, proc_list)
 
 
 def ext_compile_to_strings(
@@ -437,21 +331,15 @@ def ext_compile_to_strings(
     # Header contents
     ctxt_name, ctxt_def = _compile_context_struct(find_all_configs(proc_list), lib_name)
     public_fwd_decls = []
-    used_cuda = False
 
     # Body contents
     private_fwd_decls = []
     proc_bodies = []
-    tagged_c_utils: List[Tuple[str, str]] = []  # (name, cu_util)
-    tagged_c_includes: List[Tuple[str, str]] = []  # (name, cu_util)
-    tagged_cu_utils: List[Tuple[str, str]] = []  # (name, cu_util)
-    tagged_cu_includes: List[Tuple[str, str]] = []  # (name, header name)
-    util_injector = UtilInjectorImpl(
-        "", tagged_c_utils, tagged_c_includes, tagged_cu_utils, tagged_cu_includes
-    )
+    tagged_c_utils: List[Tuple[str, str]] = []  # (name, c_util)
+    tagged_c_includes: List[Tuple[str, str]] = []  # (name, header name)
+    util_injector = UtilInjectorImpl("", tagged_c_utils, tagged_c_includes)
     analyzed_public_procs = []
     analyzed_private_procs = []
-    ext_lines = {}
 
     needed_helpers = set()
     mem_code_builder = MemCodeBuilder()
@@ -479,12 +367,6 @@ def ext_compile_to_strings(
             if instr.c_includes:
                 for header_name in instr.c_includes:
                     tagged_c_includes.append((instr_name, header_name))
-            if instr.cu_utils:
-                for util in instr.cu_utils:
-                    tagged_cu_utils.append((instr_name, util))
-            if instr.cu_includes:
-                for header_name in instr.cu_includes:
-                    tagged_cu_includes.append((instr_name, header_name))
 
         else:
             if p.name in seen_procs:
@@ -501,17 +383,13 @@ def ext_compile_to_strings(
                     p,
                     lib_name,
                     ctxt_name,
-                    backend.barrier_uses,
-                    backend.proc_uses_cuda,
                     util_injector,
                     mem_code_builder,
-                    backend.coll_analysis,
                     debug_log,
                     is_public_decl=is_public_decl,
                 )
                 d, b = comp.comp_top()
                 needed_helpers |= comp.needed_helpers()
-                used_cuda |= backend.proc_uses_cuda
 
                 if is_public_decl:
                     public_fwd_decls.append(d)
@@ -526,8 +404,6 @@ def ext_compile_to_strings(
                         header_memwins.add(a.mem or DRAM)
                 else:
                     analyzed_private_procs.append(p)
-                for ext, snippets in comp.ext_lines().items():
-                    ext_lines.setdefault(ext, []).extend(snippets)
             except Exception as exc:
                 debug_log.remark(p.name, str(exc))
                 raise
@@ -537,7 +413,6 @@ def ext_compile_to_strings(
     header_contents = f"""
 #include <stdint.h>
 #include <stdbool.h>
-{h_snippet_for_cuda if used_cuda else ""}\
 
 #ifndef exo_control_t
 #define exo_control_t int_fast32_t
@@ -573,7 +448,7 @@ extern "C" {{
 {from_lines(ctxt_def)}
 {from_lines(memgen.h_code)}
 {from_lines(public_fwd_decls)}
-{join_ext_lines(ext_lines.get("h"))}
+
 
 #ifdef __cplusplus
 }}
@@ -585,13 +460,11 @@ extern "C" {{
     )
 
     body_contents = [memgen.c_includes]
-    body_contents.append(make_utility_lines(True, None, tagged_c_includes))
+    body_contents.append(make_utility_lines(True, tagged_c_includes))
     helper_code = [_static_helpers[v] for v in needed_helpers]
     body_contents.append(helper_code)
     body_contents.append(memgen.c_code)
-    body_contents.append(make_utility_lines(False, None, tagged_c_utils))
-    if lines := ext_lines.get("c"):
-        body_contents.append(lines)
+    body_contents.append(make_utility_lines(False, tagged_c_utils))
     body_contents.extend(
         [
             extern_code,
@@ -604,23 +477,7 @@ extern "C" {{
     body_contents = from_lines(body_contents)
     body_contents += "\n"  # New line at end of file
 
-    # Add cu_includes, cu_util, window definitions to .cuh file, if it exists.
-    if (cuh_lines := ext_lines.get("cuh")) is not None:
-        # Moved CUDA includes to the top.
-        # clangd seems to get really confused if includes are in the wrong place.
-        cu_include_lines = make_utility_lines(True, None, tagged_cu_includes)
-        cu_util_lines = make_utility_lines(
-            False, f"exo_CudaUtil_{lib_name}", tagged_cu_utils
-        )
-        ext_lines["cuh"] = (
-            memgen.c_includes
-            + cu_include_lines
-            + memgen.c_code
-            + cu_util_lines
-            + cuh_lines
-        )
-
-    return header_contents, body_contents, ext_lines
+    return header_contents, body_contents
 
 
 def _compile_externs(externs):
@@ -669,11 +526,8 @@ class Compiler:
         proc,
         lib_name,
         ctxt_name,
-        barrier_uses,
-        used_cuda,
         util_injector,
         mem_code_builder,
-        coll_analysis,
         debug_log,
         *,
         is_public_decl,
@@ -684,7 +538,6 @@ class Compiler:
         self.proc = proc
         self.ctxt_name = ctxt_name
         self.env = ChainMap()
-        self.force_names = dict()  # For ExtWithContext.force_names
         self.range_env = IndexRangeEnvironment(proc, fast=False)
         self.names = ChainMap()
         self.envtyp = dict()
@@ -694,23 +547,10 @@ class Compiler:
         self._lines = []
         self._scalar_refs = set()
         self._needed_helpers = set()
-        self.barrier_uses = barrier_uses
-        self._used_cuda = used_cuda
         self._known_strides = {}
-        self._in_cuda_function = False
-        self._clusterDim = None
-        self._cuda_kernel_count = 0
         self._util_injector = util_injector
         self._mem_code_builder = mem_code_builder
-        self._coll_analysis = coll_analysis
         self._debug_log = debug_log
-        self._lowered_barriers = ChainMap()
-
-        # Additional lines for each file extension
-        # Since Exo was originally written for only .c and .h files,
-        # we have a lot of special treatment for these files,
-        # handled separately from this (see comp_top).
-        self._ext_lines = {}
 
         assert self.proc.name is not None, "expected names for compilation"
         name = self.proc.name
@@ -723,7 +563,6 @@ class Compiler:
 
         # See self.is_const
         self.global_non_const = set(e for e, _ in get_writes_of_stmts(self.proc.body))
-        self.force_const = set()  # For ExtWithContext.force_const
 
         # Register new variables
         for a in proc.args:
@@ -792,7 +631,7 @@ class Compiler:
 
     def is_const(self, sym: Sym):
         assert isinstance(sym, Sym)
-        return sym not in self.global_non_const or sym in self.force_const
+        return sym not in self.global_non_const
 
     def append_fnarg_decl(
         self,
@@ -902,14 +741,8 @@ class Compiler:
     def comp_top(self):
         return self.proc_decl, self.proc_def
 
-    def ext_lines(self):
-        return self._ext_lines
-
     def needed_helpers(self):
         return self._needed_helpers
-
-    def used_cuda(self):
-        return self._used_cuda
 
     def new_varname(self, symbol, typ, mem=None) -> str:
         """Init envs & MemWin for new variable, except env_window_features.
@@ -924,9 +757,7 @@ class Compiler:
         if is_exo_reserved_name(strnm):
             strnm = "exo_user_" + strnm
 
-        if forced_name := self.force_names.get(symbol):
-            strnm = forced_name
-        elif strnm not in self.names:
+        if strnm not in self.names:
             pass
         else:
             s = self.names[strnm]
@@ -995,10 +826,6 @@ class Compiler:
         elif isinstance(e, LoopIR.USub):
             arg = self.lift_to_cir(e.arg)
             return CIR.USub(arg, is_non_neg(e))
-        elif isinstance(e, LoopIR.ManagedRingBufferIdx):
-            arg = self.lift_to_cir(e.arg)
-            numerator = self.wrap_cir(e.c_consumption, "managed ring buffer") + arg
-            return (numerator % e.ring_depth).exo_get_cir()
         else:
             assert False, "bad case!"
 
@@ -1082,10 +909,8 @@ class Compiler:
                 rhs = self.comp_cir(e.rhs, rhs_child_prec)
 
             if op == "/":
-                if (
-                    self._in_cuda_function
-                    or (isinstance(e.lhs, (CIR.Read, CIR.BinOp)) and e.lhs.is_non_neg)
-                    or (isinstance(e.lhs, CIR.Const) and e.lhs.val >= 0)
+                if (isinstance(e.lhs, (CIR.Read, CIR.BinOp)) and e.lhs.is_non_neg) or (
+                    isinstance(e.lhs, CIR.Const) and e.lhs.val >= 0
                 ):
                     return f"({lhs} / {rhs})"
                 else:
@@ -1140,14 +965,6 @@ class Compiler:
         return code
 
     def shape_strs(self, shape, prec=op_prec["."]) -> str:
-        for e in shape:
-            # The cuda_backend is supposed to strip the size_annotation.
-            # If this isn't done, there could be a compiler bug,
-            # or the user put this outside the CUDA code.
-            if ann := e.type.get_size_annotation():
-                raise ValueError(
-                    f"{e.srcinfo}: Unexpected size annotation {ann} (outside of CUDA context)?"
-                )
         comp_res = [
             self.comp_cir(simplify_cir(self.lift_to_cir(i)), prec) for i in shape
         ]
@@ -1167,11 +984,8 @@ class Compiler:
         srcinfo = node.srcinfo
 
         def kvetch(message):
-            cuda_note = ""
-            if self._in_cuda_function:
-                cuda_note = " (distributed dimensions removed)"
             raise MemGenError(
-                f"{srcinfo}: {symbol}: {typ} @ {mem.name()}{cuda_note} is invalid: {message}"
+                f"{srcinfo}: {symbol}: {typ} @ {mem.name()} is invalid: {message}"
             )
 
         # Analyze packed tensor shape
@@ -1325,61 +1139,9 @@ class Compiler:
         self.add_line(f"indexer: {type(features._indexer).__name__}")
         self.add_line("*/")
 
-    def comp_sync_codegen_ctx(
-        self, home_barrier_expr: LoopIR.BarrierExpr
-    ) -> SyncCodegenCtx:
-        idxs = []
-        ring_buffer_dim_idx = None
-        ring_buffer_c_consumption = None
-        ring_buffer_depth = None
-        for dim_i, e in enumerate(home_barrier_expr.idx):
-            if isinstance(e, LoopIR.Interval):
-                # Expression should be free of intervals, except for the weird
-                # 0:1 special case resulting from distributed memory deduction
-                # for clusters of shape M x N with N=1.
-                # fmt: off
-                assert str(e.lo) == "0", f"{e.srcinfo}: Internal compiler error, unexpected interval in {home_barrier_expr}"
-                assert str(e.hi) == "1", f"{e.srcinfo}: Internal compiler error, unexpected interval in {home_barrier_expr}"
-                pt = e.lo  # Convenient const 0
-            else:
-                pt = e.pt
-            if isinstance(pt, LoopIR.ManagedRingBufferIdx):
-                if ring_buffer_dim_idx is not None:
-                    raise ValueError(
-                        f"{e.srcinfo}: Unexpected multiple managed ring buffer dimensions in {home_barrier_expr}"
-                    )
-                arg = self.lift_to_cir(pt.arg)
-                ring_buffer_dim_idx = dim_i
-                ring_buffer_c_consumption = pt.c_consumption
-                ring_buffer_depth = pt.ring_depth
-            else:
-                arg = self.lift_to_cir(pt)
-            idxs.append(self.wrap_cir(arg, "barrier index expr"))
-        return SyncCodegenCtx(
-            tuple(idxs),
-            ring_buffer_dim_idx,
-            ring_buffer_c_consumption,
-            ring_buffer_depth,
-        )
-
     def comp_s(self, s):
         if isinstance(s, LoopIR.Pass):
             self.add_line("; // NO-OP")
-        elif isinstance(s, LoopIR.SyncStmt):
-            assert (
-                s.barriers
-            ), f"{s.srcinfo}: Should have caught missing BarrierExpr earlier"
-            nm = s.barriers[0].name
-            assert all(
-                b.name == nm for b in s.barriers
-            ), f"{s.srcinfo}: Should have caught inconsistent barrier names earlier"
-            self.add_line(f"// {s.sync_type.format_stmt(s.barriers)}")
-            barrier_lines = self._lowered_barriers[nm].codegen_sync_stmt(
-                s, self.comp_sync_codegen_ctx(s.home_barrier_expr())
-            )
-            assert not isinstance(barrier_lines, str), "expect List[str]"
-            for line in barrier_lines:
-                self.add_line(line)
         elif isinstance(s, (LoopIR.Assign, LoopIR.Reduce)):
             typ = self.envtyp[s.name]
             idx = []
@@ -1461,14 +1223,8 @@ class Compiler:
                 # Initialize separate dataptr
                 if out_encoder.separate_dataptr():
                     d_def = helper.get_separate_dataptr(special)
-                    cref = ""
-                    if self._in_cuda_function:
-                        # HACK needed for CUtensorMap; if we copy the CUtensorMap
-                        # in CUDA code, then it won't be in grid constant memory,
-                        # and cp.async.bulk won't work anymore.
-                        cref = " const&"
                     self.add_line(
-                        f"{out_encoder.dataptr_ctype()}{cref} {dataptr_name(name)} = {d_def};"
+                        f"{out_encoder.dataptr_ctype()} {dataptr_name(name)} = {d_def};"
                     )
 
                 # Initialize window struct.
@@ -1480,93 +1236,6 @@ class Compiler:
                     f"{s.srcinfo}: Failed to compile {s}; this could be invalid usage, or a bug in the {output_winmem.name()} implementation: {e!r}"
                 ) from e
 
-        elif is_if_holding_with(s, LoopIR):  # must be before .If case
-            ctx = s.cond.val
-            if isinstance(ctx, ExtWithContext):
-                # Modify Sym state as specified by ExtWithContext.
-                # Please read the comment in ExtWithContext and ensure it's
-                # correct ... in particular handling nested ExtWithContexts.
-                self.push(only="env")
-                old_force_names = self.force_names
-                old_force_const = self.force_const
-                old_scalar_refs = self._scalar_refs
-                self.force_names = dict(old_force_names)
-                for sym, nm in ctx.force_names.items():
-                    self.names[nm] = nm
-                    self.force_names[sym] = nm
-                    if sym in self.env:
-                        self.env[sym] = nm
-                self.force_const = old_force_const | ctx.force_const
-                self._scalar_refs = ctx.scalar_refs  # ignore old scalar_refs
-                self._lowered_barriers = self._lowered_barriers.new_child()
-
-                for k, v in ctx.lowered_barriers.items():
-                    self._lowered_barriers[k] = v
-
-                # Reset indentation and redirect text lines for compiled subtree
-                # to new location (per-file-extension lines dict). We defer
-                # extending the list so that nested ExtWithContext works.
-                old_lines = self._lines
-                old_tab = self._tab
-                self._lines = []
-                self._tab = ""
-
-                # Add code snippets
-                for ext, snippet in ctx.ext_snippets.items():
-                    self._ext_lines.setdefault(ext, []).append(snippet)
-
-                # Compile body, with prefix and suffix.
-                # Note ordering after snippets are added, as promised in ExtWithContext.
-                self.add_line(ctx.body_prefix)  # Might not really be just 1 line...
-                self._tab += "  "
-                self.comp_stmts(s.body)
-                self._tab = ""
-                self.add_line(ctx.body_suffix)
-
-                # Deferred extension of lines dict
-                self._ext_lines.setdefault(ctx.body_ext, []).extend(self._lines)
-
-                # Restore Sym state
-                self._lowered_barriers = self._lowered_barriers.parents
-                self._scalar_refs = old_scalar_refs
-                self.force_const = old_force_const
-                self.force_names = old_force_names
-                self.pop()  # Roll back force_names effects on self.env
-
-                # Restore old lines list and indentation
-                self._tab = old_tab
-                self._lines = old_lines
-
-                # Add kernel launch syntax
-                for line in ctx.launch.split("\n"):
-                    self.add_line(line)
-
-            elif isinstance(ctx, CudaDeviceFunction):
-                spork_ctx = SporkLoweringCtx(
-                    self.lib_name,
-                    self.proc.name,
-                    self._cuda_kernel_count,
-                    self,
-                    self._debug_log,
-                )
-                lowered = loopir_lower_cuda(s, spork_ctx)
-                assert self._used_cuda
-                assert not self._in_cuda_function
-                self._in_cuda_function = True
-                self._clusterDim = ctx.clusterDim
-                self._debug_log.log(
-                    self.proc.name, f"Cuda{self._cuda_kernel_count}", lowered
-                )
-                self.comp_stmts([lowered])
-                self._cuda_kernel_count += 1
-                self._in_cuda_function = False
-                self._clusterDim = None
-
-            else:
-                assert 0, f"Unknown with stmt context type {type(ctx)}"
-
-        # If statement that is not disguising a with statement
-        # (remove note when this hack is fixed)
         elif isinstance(s, LoopIR.If):
             cond = self.comp_e(s.cond)
             self.add_line(f"if ({cond}) {{")
@@ -1601,38 +1270,6 @@ class Compiler:
                 if unroll is not None:
                     unroll_str = f" {unroll}" if unroll > 0 else ""
                     self.add_line(f"#pragma unroll{unroll_str}")
-            elif isinstance(loop_mode, _CodegenNamedWarps):
-                # MainLoopRewrite already removed these for non-matching warp
-                # names, and the deviceMainLoop tests threadIdx per warp name.
-                self.add_line("{")
-                emit_loop = False
-            elif isinstance(loop_mode, _CodegenPar):
-                # This is not valid C; if we add non-cuda backends we may have
-                # to add config options to _CodegenPar to tweak lowering syntax.
-                conds = []
-                if (bdd := loop_mode.static_bounds[0]) is not None:
-                    conds.append(f"{itr} >= {bdd}")
-                if (bdd := loop_mode.static_bounds[1]) is not None:
-                    conds.append(f"{itr} < {bdd}")
-                if conds:
-                    cond = " && ".join(conds)
-                    maybe_unused = ""
-                else:
-                    cond = "1"
-                    maybe_unused = "[[maybe_unused]] "
-                if comment := loop_mode.comment:
-                    assert "\n" not in comment
-                    self.add_line(f"// {comment}")
-                self.add_line(
-                    f"if ({maybe_unused}int {itr} = {loop_mode.c_index}; {cond}) {{"
-                )
-                emit_loop = False
-            elif isinstance(loop_mode, CudaTasks) and self._in_cuda_function:
-                assert itr == str(s.iter)
-                self.add_line("{")
-                self.add_line(f"  {T.index.ctype()} {cuda_tasks_lo_cname(itr)} = {lo};")
-                self.add_line(f"  {T.index.ctype()} {cuda_tasks_hi_cname(itr)} = {hi};")
-                emit_loop = False
             else:
                 raise TypeError(
                     f"{s.srcinfo}: unexpected loop mode {loop_mode.loop_mode_name()} in {s.iter} loop"
@@ -1650,52 +1287,26 @@ class Compiler:
         elif isinstance(s, LoopIR.Alloc):
             name = self.new_varname(s.name, typ=s.type, mem=s.mem)
             self.init_window_features(s, s.name)
-            if not s.type.is_barrier():
-                assert s.type.basetype().is_real_scalar()
-                assert s.type.basetype() != T.R
-                ctype = s.type.basetype().ctype()
-                shape_strs = self.shape_strs(s.type.shape())
-                mem = s.mem or DRAM
-                line = mem.alloc(name, ctype, shape_strs, s.srcinfo)
-                self.add_line(line)
-            else:
-                assert issubclass(s.mem, BarrierMechanism)
-                lines = self._lowered_barriers[s.name].codegen_alloc(s)
-                assert not isinstance(lines, str), "Expect List[str]"
-                for line in lines:
-                    self.add_line(line)
+            assert s.type.basetype().is_real_scalar()
+            assert s.type.basetype() != T.R
+            ctype = s.type.basetype().ctype()
+            shape_strs = self.shape_strs(s.type.shape())
+            mem = s.mem or DRAM
+            line = mem.alloc(name, ctype, shape_strs, s.srcinfo)
+            self.add_line(line)
         elif isinstance(s, LoopIR.Free):
             name = self.env[s.name]
-            if s.type.is_barrier():
-                lines = self._lowered_barriers[s.name].codegen_free(s)
-                assert not isinstance(lines, str), "Expect List[str]"
-                for line in lines:
-                    self.add_line(line)
-            else:
-                assert s.type.basetype().is_real_scalar()
-                ctype = s.type.basetype().ctype()
-                mem = s.mem or DRAM
-                line = mem.free(name, ctype, self.shape_strs(s.type.shape()), s.srcinfo)
-                self.add_line(line)
+            assert s.type.basetype().is_real_scalar()
+            ctype = s.type.basetype().ctype()
+            mem = s.mem or DRAM
+            line = mem.free(name, ctype, self.shape_strs(s.type.shape()), s.srcinfo)
+            self.add_line(line)
 
         elif isinstance(s, LoopIR.Call):
             fn = s.f
 
-            # David: I apologize for this hack, but for CUDA instrs
-            # that use distributed memory (TMA and warp shuffle), the program
-            # will not properly typecheck after distributed dimensions are
-            # removed by cuda_backend. This is because some dimensions of the
-            # arg were removed, but the instr was not updated to match.
-            #
-            # The "proper" way to do it would be to completely rewrite the
-            # instr on-the-fly in cuda_backend and substitute the rewrite;
-            # however, this poses serious maintenance challenges itself.
             for i, a in enumerate(s.args):
-                fna = fn.args[i]
-                if fna.type.is_win():
-                    assert a.type.is_win() or self._in_cuda_function
-                else:
-                    assert not a.type.is_win()
+                assert fn.args[i].type.is_win() == a.type.is_win()
 
             if fn.instr is not None:
                 try:
@@ -1703,15 +1314,6 @@ class Compiler:
                     for i, e in enumerate(s.args):
                         fnarg = fn.args[i]
                         args_dict[str(fnarg.name)] = self.comp_fnarg(e, fn, i)
-                    if e := s.trailing_barrier_expr:
-                        sync_codegen_ctx = self.comp_sync_codegen_ctx(e)
-                        lowered_barrier = self._lowered_barriers[e.name]
-                        mbarrier = lowered_barrier.codegen_barrier_arg(
-                            e, sync_codegen_ctx
-                        )
-                        assert isinstance(mbarrier, str)
-                        args_dict["exo_barrier"] = mbarrier
-                        args_dict["exo_clusterDim"] = self._clusterDim
                     lines = fn.instr.codegen(InstrArgs(args_dict, self))
                     assert lines is not None, "codegen() forgot return?"
                     assert not isinstance(lines, str), "codegen() must give List[str]"
@@ -1855,16 +1457,11 @@ class Compiler:
                 return "true" if e.val else "false"
             elif e.type.is_indexable():
                 return f"{int(e.val)}"
-            elif e.type == T.with_context:
-                assert False, "should be handled when compiling LoopIR.If"
             elif not (0 == e.val - e.val):
                 assert isinf(e.val), f"{e.srcinfo}: {e.val} not supported (NaN?)"
                 c_str = "(-(HUGE_VAL))" if e.val < 0 else "HUGE_VAL"
                 injector = self._util_injector.with_tag("infinity")
-                if self._in_cuda_function:
-                    injector.add_cu_include("math.h")
-                else:
-                    injector.add_c_include("math.h")
+                injector.add_c_include("math.h")
                 return f"(({e.type.ctype()}) {c_str})"
             elif e.type == T.f64:
                 return f"{float(e.val)}"
@@ -1926,11 +1523,10 @@ class Compiler:
 
 # Assemble includes or utility code into List[str] of lines
 # from list of pairs of (required_by: str, content: str)
-# where content is a header name or a cu_util blob.
+# where content is a header name or a c_util blob.
 # We remove exact duplicate strings.
 def make_utility_lines(
     is_includes: bool,
-    cu_namespace: Optional[str],
     tagged_content: List[Tuple[str, str]],
 ) -> List[str]:
     combined: [List[str], str] = []  # ([required_by], content)
@@ -1950,12 +1546,6 @@ def make_utility_lines(
         # Note however we do NOT sort util source code, since later utils
         # may require earlier ones to compile correctly!
         combined.sort(key=lambda tup: tup[1])
-    else:
-        # Begin namespace
-        if cu_namespace:
-            lines.append("")
-            lines.append(f"namespace {cu_namespace} {{")
-            lines.append(f"namespace exo_CudaUtil = ::{cu_namespace};")
 
     for tags, content in combined:
         for tag in sorted(set(tags)):
@@ -1968,9 +1558,6 @@ def make_utility_lines(
                     lines.append("")
                 else:
                     lines.append(line)
-
-    if cu_namespace:
-        lines.append(f"}}  // end namespace {cu_namespace}")
 
     return lines
 
@@ -2025,13 +1612,7 @@ class MemCodeBuilder(object):
     def _add_include(self, mem: Type[MemWin], item: MemIncludeC):
         headers = self.header_used_by_dict
         header_name = item.header_name
-        mem_set = headers.get(header_name)
-        if mem_set is None:
-            mem_set = {mem}
-            headers[header_name] = mem_set
-        else:
-            # Hacky: hide CodegenSmem from the generated used_by comments
-            mem_set.add(mem.wrapped_smem_type())
+        headers.setdefault(header_name, set()).add(mem)
 
     def _add_global(self, mem: Type[MemWin], item: MemGlobalC):
         # Add dependecies first
@@ -2062,7 +1643,7 @@ class MemCodeBuilder(object):
                     f"Name collision; different code with same name {name}; {mem.name()} conflicts with {conflict_names}"
                 )
 
-            used_by.add(mem.wrapped_smem_type())
+            used_by.add(mem)
 
     def generate_code(self, header_memwins: Set[Type[MemWin]]) -> MemCodeResult:
         """Given set of MemWin needed in the header file, generate lists of C code"""

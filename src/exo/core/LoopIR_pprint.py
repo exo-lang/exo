@@ -16,7 +16,6 @@ from .LoopIR import UAST, LoopIR
 from .internal_cursors import Node, Gap, Block, Cursor, InvalidCursorError, GapType
 from .prelude import *
 from .loop_modes import format_loop_cond
-from ..spork.base_with_context import is_if_holding_with
 from math import isinf
 
 enable_yapf = os.environ.get("EXO_YAPF", "1") != "0"
@@ -59,7 +58,6 @@ op_prec = {
     "*": 50,
     "/": 50,
     "%": 50,
-    "@": 50,
     #
     # unary minus
     "~": 60,
@@ -92,10 +90,7 @@ def pcall_impl(stmt: Union[LoopIR.Call, UAST.Call], pexpr):
     if instr:
         if kwargs := instr._formatted_tparam_kwargs:
             args.append(kwargs)
-    trailing_bar = ""
-    if e := stmt.trailing_barrier_expr:
-        trailing_bar = " >> " + pexpr(e)
-    return f"{name}({', '.join(args)}){trailing_bar}"
+    return f"{name}({', '.join(args)})"
 
 
 class UAST_PPrinter:
@@ -202,9 +197,6 @@ class UAST_PPrinter:
         for stmt in body:
             if isinstance(stmt, UAST.Pass):
                 self.addline("pass")
-            elif isinstance(stmt, UAST.SyncStmt):
-                barrier_strs = [self.pexpr(e) for e in stmt.barriers]
-                self.addline(stmt.sync_type.format_stmt(barrier_strs))
             elif isinstance(stmt, UAST.Assign) or isinstance(stmt, UAST.Reduce):
                 op = "=" if isinstance(stmt, UAST.Assign) else "+="
 
@@ -227,16 +219,10 @@ class UAST_PPrinter:
             elif isinstance(stmt, UAST.Alloc):
                 mem = f" @{stmt.mem.name()}" if stmt.mem else ""
                 self.addline(
-                    f"{self.new_name(stmt.name)} : {self.ptype(stmt.type, stmt.zip_size_annotations)}{mem}"
+                    f"{self.new_name(stmt.name)} : {self.ptype(stmt.type)}{mem}"
                 )
             elif isinstance(stmt, UAST.Call):
                 self.addline(pcall_impl(stmt, lambda e: self.pexpr(e)))
-            elif is_if_holding_with(stmt, UAST):  # must be before .If case
-                ctx = self.pexpr(stmt.cond)
-                self.addline(f"with {ctx}:")
-                self.push()
-                self.pstmts(stmt.body)
-                self.pop()
             elif isinstance(stmt, UAST.If):
                 cond = self.pexpr(stmt.cond)
                 self.addline(f"if {cond}:")
@@ -289,11 +275,6 @@ class UAST_PPrinter:
             if memwin := e.special_window:
                 s += " @ " + memwin.name()
             return s
-        elif isinstance(e, UAST.BarrierExpr):
-            if e.idx:
-                return f"{self.get_name(e.name)}[{', '.join([self.pacc(w) for w in e.idx])}]"
-            else:
-                return self.get_name(e.name)
         elif isinstance(e, UAST.StrideExpr):
             return f"stride({self.get_name(e.name)}, {e.dim})"
         elif isinstance(e, UAST.Extern):
@@ -316,7 +297,7 @@ class UAST_PPrinter:
         else:
             assert False, "bad case"
 
-    def ptype(self, t, zip_size_annotations=()):
+    def ptype(self, t):
         if isinstance(t, UAST.Num):
             return "R"
         elif isinstance(t, UAST.Bool):
@@ -327,30 +308,15 @@ class UAST_PPrinter:
             return "index"
         elif isinstance(t, UAST.Size):
             return "size"
-        elif isinstance(t, UAST.Barrier):
-            rngs = self.ptype_rngs(t, zip_size_annotations)
-            if rngs:
-                return f"barrier[{rngs}]"
-            else:
-                return f"barrier"
         elif isinstance(t, UAST.Tensor):
             base = str(t.basetype())
             if t.is_window:
                 base = f"[{base}]"
-            rngs = self.ptype_rngs(t, zip_size_annotations)
+            rngs = ",".join([self.pexpr(r) for r in t.shape()])
             return f"{base}[{rngs}]"
         else:
             scalar_info = ScalarInfo(t)
             return scalar_info.shorthand
-
-    def ptype_rngs(self, t, zip_size_annotations):
-        str_idxs = [self.pexpr(r) for r in t.shape()]
-        for i, annotation in enumerate(zip_size_annotations):
-            decayed = annotation.decay()
-            if decayed is not None:
-                pe = str_idxs[i]
-                str_idxs[i] = f"{pe} @ ({decayed})"
-        return ",".join(str_idxs)
 
 
 # --------------------------------------------------------------------------- #
@@ -517,20 +483,6 @@ def _print_stmt(stmt, env: PrintEnv, indent: str) -> list[str]:
     if isinstance(stmt, LoopIR.Pass):
         return [f"{indent}pass"]
 
-    elif isinstance(stmt, LoopIR.SyncStmt):
-        # Fence's barriers[0] is an internal name that format_stmt doesn't print.
-        if stmt.sync_type.is_split():
-            barrier_strs = [_print_expr(e, env) for e in stmt.barriers]
-        else:
-            barrier_strs = []
-        s = f"{indent}{stmt.sync_type.format_stmt(barrier_strs)}"
-        # For debugging, show hidden Sym of Fence (tricky case in Alpha_rename)
-        # if not stmt.sync_type.is_split():
-        #     assert len(stmt.barriers) == 1
-        #     nm = stmt.barriers[0].name
-        #     s += f"  # {nm!r}"
-        return [s]
-
     elif isinstance(stmt, (LoopIR.Assign, LoopIR.Reduce)):
         op = "=" if isinstance(stmt, LoopIR.Assign) else "+="
 
@@ -565,12 +517,6 @@ def _print_stmt(stmt, env: PrintEnv, indent: str) -> list[str]:
 
     elif isinstance(stmt, LoopIR.Call):
         return [indent + pcall_impl(stmt, lambda e: _print_expr(e, env))]
-
-    elif is_if_holding_with(stmt, LoopIR):  # must be before .If case
-        ctx = _print_expr(stmt.cond, env)
-        lines = [f"{indent}with {ctx}:"]
-        lines.extend(_print_block(stmt.body, env.push(), indent + "  "))
-        return lines
 
     elif isinstance(stmt, LoopIR.If):
         cond = _print_expr(stmt.cond, env)
@@ -613,15 +559,6 @@ def _print_expr(e, env: PrintEnv, prec: int = 0) -> str:
 
 
 def _print_expr_impl(e, env: PrintEnv, prec: int) -> str:
-    if ann := e.type.get_size_annotation():
-        local_prec = op_prec["@"]
-        lhs = _print_expr(e.update(type=T.plain_size), env, prec=local_prec)
-        rhs = repr(ann.decay())
-        s = f"{lhs} @ ({rhs})"
-        # if we have a lower precedence than the environment...
-        if local_prec < prec:
-            s = f"({s})"
-        return s
     if isinstance(e, LoopIR.Read):
         name = env.get_name(e.name)
         idx = f"[{', '.join(_print_expr(i, env) for i in e.idx)}]" if e.idx else ""
@@ -633,13 +570,6 @@ def _print_expr_impl(e, env: PrintEnv, prec: int) -> str:
     elif isinstance(e, LoopIR.USub):
         return f'-{_print_expr(e.arg, env, prec=op_prec["~"])}'
 
-    elif isinstance(e, LoopIR.ManagedRingBufferIdx):
-        arg = _print_expr(e.arg, env, prec=op_prec["+"])
-        if e.ring_depth:
-            return f"(({e.arg} + {e.c_consumption}) % {e.ring_depth})"
-        else:
-            return f"({e.arg} + {e.c_consumption})"
-
     elif isinstance(e, LoopIR.BinOp):
         local_prec = op_prec[e.op]
         # increment rhs by 1 to account for left-associativity
@@ -649,13 +579,6 @@ def _print_expr_impl(e, env: PrintEnv, prec: int) -> str:
         # if we have a lower precedence than the environment...
         if local_prec < prec:
             s = f"({s})"
-        return s
-
-    elif isinstance(e, LoopIR.BarrierExpr):
-        name = env.get_name(e.name)
-        s = f"{name}"
-        if e.idx:
-            s += f"[{', '.join([_print_w_access(w, env) for w in e.idx])}]"
         return s
 
     elif isinstance(e, LoopIR.WindowExpr):
@@ -678,13 +601,6 @@ def _print_expr_impl(e, env: PrintEnv, prec: int) -> str:
 
 
 def _print_type(t, env: PrintEnv) -> str:
-    ring_guarded_by = t.get_ring_guarded_by()
-    if ring_guarded_by is None:
-        ring_guarded_by_suffix = ""
-    else:
-        e_txt = _print_expr(ring_guarded_by, env)
-        ring_guarded_by_suffix = f".ring_guarded_by({e_txt})"
-
     if isinstance(t, T.Num):
         return "R"
     elif isinstance(t, T.Bool):
@@ -703,7 +619,7 @@ def _print_type(t, env: PrintEnv) -> str:
         if t.is_window:
             base = f"[{base}]"
         ranges = ", ".join([_print_expr(r, env) for r in t.shape()])
-        return f"{base}[{ranges}]{ring_guarded_by_suffix}"
+        return f"{base}[{ranges}]"
 
     elif isinstance(t, T.Window):
         # Below, we print idx='[x:y]' with single quotes because yapf can't
@@ -715,12 +631,6 @@ def _print_type(t, env: PrintEnv) -> str:
         )
     elif isinstance(t, T.Stride):
         return "stride"
-    elif isinstance(t, T.Barrier):
-        ranges = ", ".join([_print_expr(r, env) for r in t.shape()])
-        if ranges:
-            return f"barrier[{ranges}]{ring_guarded_by_suffix}"
-        else:
-            return f"barrier{ring_guarded_by_suffix}"
     else:
         scalar_info = ScalarInfo(t)
         return scalar_info.shorthand
@@ -848,12 +758,7 @@ def _print_cursor_stmt(
 ) -> list[str]:
     stmt = cur._node
 
-    if is_if_holding_with(stmt, LoopIR):  # must be before .If case
-        ctx = _print_expr(stmt.cond, env)
-        lines = [f"{indent}with {ctx}:"]
-        lines.extend(_print_cursor_block(cur.body(), target, env.push(), indent + "  "))
-
-    elif isinstance(stmt, LoopIR.If):
+    if isinstance(stmt, LoopIR.If):
         cond = _print_expr(stmt.cond, env)
         lines = [f"{indent}if {cond}:"]
         lines.extend(_print_cursor_block(cur.body(), target, env.push(), indent + "  "))

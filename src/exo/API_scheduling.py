@@ -10,20 +10,17 @@ from typing import Any, List, Tuple, Optional
 from .API import Procedure
 import exo.API_cursors as PC
 from .core.LoopIR import LoopIR, T
-from .core.size_annotation import SizeAnnotation, to_size_annotation
 import exo.rewrite.LoopIR_scheduling as scheduling
 from .API_types import ExoType
 
 from .rewrite.LoopIR_unification import DoReplace, UnificationError
 from .core.configs import Config
 from .core.instr_class import old_style_instr_info, InstrTemplate, ProcCallGen
-from .core.memory import Memory, SpecialWindow, AllocableMemWin, BarrierMechanism
+from .core.memory import Memory, SpecialWindow, AllocableMemWin
 from .frontend.parse_fragment import parse_fragment
 from .core.prelude import *
 from .core import internal_cursors as ic
-from .spork.base_with_context import BaseWithContext
 from .core.loop_modes import LoopMode
-from .spork.timelines import Sync_tl, Qual_tl, Instr_tl
 
 
 def is_subclass_obj(x, cls):
@@ -175,13 +172,6 @@ class MemoryA(ArgumentProcessor):
         return mem
 
 
-class BarrierMechanismA(ArgumentProcessor):
-    def __call__(self, mem, all_args):
-        if not is_subclass_obj(mem, BarrierMechanism):
-            self.err("expected a BarrierMechanism subclass")
-        return mem
-
-
 class ConfigA(ArgumentProcessor):
     def __call__(self, config, all_args):
         if not isinstance(config, Config):
@@ -233,24 +223,10 @@ class BoolA(ArgumentProcessor):
         return bval
 
 
-class SizeAnnotationA(ArgumentProcessor):
-    def __call__(self, val, all_args):
-        if val is None:
-            return None
-        return to_size_annotation(val)
-
-
 class InternalSrcInfoA(ArgumentProcessor):
     def __call__(self, srcinfo, all_args):
         assert isinstance(srcinfo, SrcInfo), "internal error"
         return srcinfo
-
-
-class WithContextA(ArgumentProcessor):
-    def __call__(self, with_context, all_args):
-        if not isinstance(with_context, BaseWithContext):
-            self.err("expected a BaseWithContext")
-        return with_context
 
 
 class LoopModeA(ArgumentProcessor):
@@ -260,17 +236,6 @@ class LoopModeA(ArgumentProcessor):
         if not isinstance(loop_mode, LoopMode):
             self.err("expected a LoopMode")
         return loop_mode
-
-
-class Sync_tlA(ArgumentProcessor):
-    def __call__(self, sync_tl, all_args):
-        if isinstance(sync_tl, Sync_tl):
-            return sync_tl
-        if isinstance(sync_tl, Qual_tl):
-            self.err(f"expected a Sync_tl, not {sync_tl}: Qual_tl")
-        if isinstance(sync_tl, Instr_tl):
-            self.err(f"expected a Sync_tl, not {sync_tl}: Instr_tl")
-        self.err("expected a Sync_tl")
 
 
 class OptionalA(ArgumentProcessor):
@@ -808,49 +773,6 @@ class CustomWindowExprA(NewExprA):
         return buf_name, args
 
 
-# Like CustomWindowExprA except we expect naked : instead of lo:hi.
-# These : are used to indicate multicasting, and are returned as None.
-# So we get a tuple of (barrier name, list of idxs)
-# where None indicates a :, and actual LoopIR.expr indicates a point expression.
-class CustomBarrierExprA(NewExprA):
-    def __call__(self, expr_str, all_args) -> Tuple[str, List[Optional[LoopIR.expr]]]:
-        proc = all_args["proc"]
-        ctxt_stmt = self._get_ctxt_stmt(all_args)
-
-        # degenerate case of a scalar value
-        if is_valid_name(expr_str):
-            return expr_str, []
-
-        # otherwise, we have multiple dimensions
-        match = re.match(r"(\w+)\[([^\]]+)\]", expr_str)
-        if not match:
-            raise ValueError(
-                f"expected windowing string of the form "
-                f"'name[args]', but got '{expr_str}'"
-            )
-        buf_name, args = match.groups()
-        if not is_valid_name(buf_name):
-            raise ValueError(f"'{buf_name}' is not a valid name")
-
-        loopir = proc._loopir_proc
-
-        def parse_arg(a):
-            # a.strip() to remove whitespace
-            a = a.strip()
-            if ":" in a:
-                if a != ":":
-                    raise ValueError(f"'{a}'; expected plain : for barrier expr")
-                return None
-            else:
-                e = parse_fragment(loopir, a, ctxt_stmt)
-                assert isinstance(e, LoopIR.expr)
-                return e
-
-        args = [parse_arg(a) for a in args.split(",")]
-
-        return buf_name, args
-
-
 class NewExprOrCustomWindowExprA(NewExprA):
     def __call__(self, expr_str, all_args):
         try:
@@ -948,122 +870,6 @@ def insert_noop_call(proc, gap_cursor, instr, args):
         raise TypeError("Function argument count mismatch")
 
     ir, fwd = scheduling.DoInsertNoopCall(gap_cursor._impl, instr._loopir_proc, args)
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-@sched_op([GapCursorA, Sync_tlA, Sync_tlA])
-def insert_fence(proc, gap_cursor, first_sync_tl: Sync_tl, second_sync_tl: Sync_tl):
-    """
-    Insert `Fence(first_sync_tl, second_sync_tl)` at the indicated position.
-
-    args:
-        gap_cursor      - where to insert the new `Fence` statement
-        first_sync_tl   - first synchronization timeline
-        second_sync_tl  - second synchronization timeline
-
-    rewrite:
-        `s1 ; s2` <--- gap_cursor pointed at the semi-colon
-        -->
-        `s1 ; Fence(first_sync_tl, second_sync_tl) ; s2`
-    """
-    ir, fwd = scheduling.DoInsertFence(gap_cursor._impl, first_sync_tl, second_sync_tl)
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-@sched_op(
-    [
-        GapCursorA,  # gap_cursor
-        NameA,  # name
-        ListA(NewExprA("gap_cursor")),  # hi
-        BarrierMechanismA,  # barrier_mechanism
-        OptionalA(PosIntA),  # ring_dim_idx
-        OptionalA(PosIntA),  # ring_depth
-    ]
-)
-def insert_barrier_alloc(
-    proc, gap_cursor, name, hi, barrier_mechanism, ring_dim_idx, ring_depth=None
-):
-    """
-    Insert allocation of new barrier variable at the indicated position.
-
-    args:
-        gap_cursor        - where to insert the new barrier
-        name              - name of the new barrier
-        hi                - positive integer extents of barrier array.
-        barrier_mechanism - "memory type" of the barrier, e.g. CudaMbarrier
-        ring_dim_idx      - If not None, dimension ring_dim_idx (0-indexed) is
-                            annotated with @ ring_buffer_by(ring_depth)
-                            [managed ring buffer feature]
-
-    rewrite:
-        `s1 ; s2` <--- gap_cursor pointed at the semi-colon
-        -->
-        `s1 ; name: barrier[*hi] @ barrier_mechanism ; s2`
-    """
-    ir, fwd = scheduling.DoInsertBarrierAlloc(
-        gap_cursor._impl, name, hi, barrier_mechanism, ring_dim_idx, ring_depth
-    )
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-@sched_op([GapCursorA, Sync_tlA, ListOrElemA(CustomBarrierExprA("gap_cursor"))])
-def insert_arrive(proc, gap_cursor, first_sync_tl: Sync_tl, barrier_exprs):
-    """
-    Insert Arrive statement at the indicated position.
-
-    args:
-        gap_cursor      - where to insert the Arrive stmt
-        first_sync_tl   - Arrive SyncTL (filters interaction with async instrs)
-        barrier_exprs   - str or list of strs carrying barrier expressions
-
-    rewrite:
-        `s1 ; s2` <--- gap_cursor pointed at the semi-colon
-        -->
-        `s1 ; Arrive(first_sync_tl) >> barrier_exprs ; s2`
-    """
-    ir, fwd = scheduling.DoInsertArrive(gap_cursor._impl, first_sync_tl, barrier_exprs)
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-@sched_op([GapCursorA, CustomBarrierExprA("gap_cursor"), Sync_tlA, IntA])
-def insert_await(proc, gap_cursor, barrier_expr, second_sync_tl: Sync_tl, N):
-    """
-    Insert Await statement at the indicated position.
-
-    args:
-        gap_cursor      - where to insert the Await stmt
-        barrier_expr    - str carrying barrier expression
-        second_sync_tl  - Await SyncTL (filters interaction with async instrs)
-        N               - integer, controls delay
-
-    rewrite:
-        `s1 ; s2` <--- gap_cursor pointed at the semi-colon
-        -->
-        `s1 ; Await(barrier_expr, second_sync_tl, N) ; s2`
-    """
-    ir, fwd = scheduling.DoInsertAwait(
-        gap_cursor._impl, barrier_expr, second_sync_tl, N
-    )
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-@sched_op([CallCursorA, OptionalA(CustomBarrierExprA("call_cursor"))])
-def set_trailing_barrier_expr(proc, call_cursor, barrier_expr):
-    """
-    Set the trailing barrier expr for a Call (intended for CUDA TMA).
-    Overwrites whatever trailing barrier expr was there before.
-
-    args:
-        call_cursor     - points to call
-        barrier_expr    - None or str carrying barrier expression
-
-    rewrite:
-        `foo(bar) <-- call_cursor
-        -->
-        `foo(bar) >> barrier_expr`
-        `
-    """
-    ir, fwd = scheduling.DoSetTrailingBarrierExpr(call_cursor._impl, barrier_expr)
     return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
 
 
@@ -1672,49 +1478,6 @@ def mult_dim(proc, alloc_cursor, hi_dim_idx, lo_dim_idx):
         raise ValueError(f"Cannot multiply dimension {hi_dim_idx} by itself")
 
     ir, fwd = scheduling.DoMultiplyDim(stmt, hi_dim_idx, lo_dim_idx)
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-@sched_op([AllocCursorA, IntA, SizeAnnotationA])
-def set_dim_size_annotation(proc, alloc_cursor, dim_idx, size_annotation):
-    """
-    Set the size annotation on the dim_idx-th dimension.
-
-    Usually, size_annotation is a ring_buffer_by.
-
-    """
-    stmt = alloc_cursor._impl
-    if 0 <= dim_idx < len(stmt._node.type.shape()):
-        ir, fwd = scheduling.DoSetDimSizeAnnotation(stmt, dim_idx, size_annotation)
-        return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-    else:
-        raise ValueError(f"Cannot annotate out-of-bounds dimension index {dim_idx}")
-
-
-@sched_op([AllocCursorA, OptionalA(AllocCursorA)])
-def set_ring_guarded_by(proc, modify_cursor, guarded_by_cursor):
-    """
-    Set the allocation pointed-to by modify_cursor to be guarded-by
-    the specified barrier pointed-to by guarded_by_cursor.
-
-    ISSUE: should be checking that guarded_by is live/in-scope when
-    the modify_cursor allocation is happening.
-
-    """
-    modify_stmt = modify_cursor._impl
-    modify_node = modify_stmt._node
-    if not hasattr(modify_node.type, "ring_guarded_by"):
-        raise TypeError(f"{modify_node}: type doesn't support ring_guarded_by")
-
-    if guarded_by_cursor is None:
-        guarded_by_stmt = None
-    else:
-        guarded_by_stmt = guarded_by_cursor._impl
-        guarded_by_node = guarded_by_stmt._node
-        if not guarded_by_node.type.is_barrier():
-            raise TypeError(f"{guarded_by_node}: not a barrier")
-
-    ir, fwd = scheduling.DoSetRingGuardedBy(modify_stmt, guarded_by_stmt)
     return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
 
 
@@ -2518,33 +2281,6 @@ def add_loop(
     ir, fwd = scheduling.DoAddLoop(
         stmt_c, iter_name, hi_expr, guard, unsafe_disable_check
     )
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-def wrap_with_context(proc, block_cursor, with_context):
-    """
-    Add a with statement around some block of statements.
-    This operation is always allowable (incorrect usage
-    of the with statement may get flagged when compiling to C).
-
-    args:
-        block_cursor    - cursor pointing to the block to wrap
-        with_context    - BaseWithContext object.
-
-    rewrite:
-        `s`  <--- block_cursor
-        ->
-        `with with_context:`
-        `    s`
-    """
-    return _wrap_with_context_impl(
-        proc, block_cursor, with_context, get_srcinfo(depth=2)
-    )
-
-
-@sched_op([BlockCursorA, WithContextA, InternalSrcInfoA])
-def _wrap_with_context_impl(proc, block_cursor, with_context, srcinfo):
-    ir, fwd = scheduling.DoWrapWithContext(block_cursor._impl, with_context, srcinfo)
     return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
 
 

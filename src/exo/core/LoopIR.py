@@ -37,13 +37,7 @@ from .prelude import (
     ScalarInfo,
 )
 
-from .size_annotation import SizeAnnotation, ring_buffer_by
-
-from ..spork.timelines import Instr_tl, cpu_in_order_instr, Sync_tl
-from ..spork.base_with_context import BaseWithContext
-from ..spork.coll_algebra import CollUnit, standalone_thread
 from .loop_modes import LoopMode
-from ..spork.sync_types import SyncType, fence_type
 
 
 # TODO fix typo...
@@ -78,10 +72,6 @@ module LoopIR {
          | WriteConfig( config config, string field, expr rhs )
            -- No-op
          | Pass()
-           -- Fence: barriers[0] is internal name of fence
-           -- Arrive: barriers: List[BarrierExpr]
-           -- Await: barriers = List[BarrierExpr] of length 1
-         | SyncStmt( sync_type sync_type, expr* barriers )
            -- Executes body if the cond evaluates to true, otherwise executes orelse
            -- body must be non-empty; orelse may be empty
          | If( expr cond, stmt* body, stmt* orelse )
@@ -102,7 +92,7 @@ module LoopIR {
            -- (which is just the callee itself for most instrs, which rarely are defined with scheduling)
            -- The effect of each read or write through a WindowExpr parameter are as-if
            -- through chain_window_idx.
-         | Call( proc f, expr* args, expr? trailing_barrier_expr )
+         | Call( proc f, expr* args )
            -- New variable that views subset of tensor passed as rhs:WindowExpr
            -- See chain_window_idx
          | WindowStmt( sym name, expr rhs, special_window? special_window )
@@ -113,14 +103,9 @@ module LoopIR {
          | USub( expr arg )  -- i.e.  -(...)
          | BinOp( binop op, expr lhs, expr rhs )
          | Extern( extern f, expr* args )
-         | BarrierExpr( sym name, w_access* idx ) -- Should we replace with WindowExpr alone?
          | WindowExpr( sym name, w_access* idx )
          | StrideExpr( sym name, int dim )
          | ReadConfig( config config, string field )
-         -- Only used in GPU codegen hack: `(arg + c_consumption) % ring_depth`
-         -- omit `% ring_depth` if ring_depth == 0.
-         -- was hoping to use Optional[int] but that didn't work.
-         | ManagedRingBufferIdx( expr arg, int ring_depth, string c_consumption )
          attributes( type type, srcinfo srcinfo )  -- common to all expr constructors
 
     -- WindowExpr = (base : Sym, idx : [ Pt Expr | Interval Expr Expr ])
@@ -143,12 +128,10 @@ module LoopIR {
          | Bool()
          | Int()
          | Index()
-         | Size(size_annotation? annotation)  -- annotation only used for allocated tensors
+         | Size()
          | Stride()
          | Error()
-         -- ring_guarded_by: BarrierExpr (ignore idx) used to manage alloc/free
-         -- of ring buffer entries, if this alloc is a managed ring buffer.
-         | Tensor( expr* hi, bool is_window, type type, expr? ring_guarded_by )
+         | Tensor( expr* hi, bool is_window, type type )
          -- src_type  - type of the Tensor from which the window was created
          -- as_tensor - tensor type as if this window were simply a tensor
          --             itself
@@ -159,9 +142,6 @@ module LoopIR {
          -- still refer to the original Tensor
          | WindowType( type src_type, type as_tensor,
                        sym src_buf, w_access *idx )
-         -- Spork (Exo-GPU) extensions
-         | WithContext()
-         | Barrier( expr? ring_guarded_by, expr* hi )
 
     -- Dense tensor: Tensor(is_window = False)
     -- Window parameter (of proc): Tensor(is_window = True)
@@ -184,8 +164,6 @@ module LoopIR {
         "binop": validators.instance_of(Operator, convert=True),
         "srcinfo": SrcInfo,
         "loop_mode": LoopMode,
-        "sync_type": SyncType,
-        "size_annotation": SizeAnnotation,
     },
     memoize={
         "Num",
@@ -232,12 +210,10 @@ module UAST {
             | WriteConfig ( config config, string field, expr rhs )
             | FreshAssign( sym name, expr rhs )
             | Pass    ()
-            | SyncStmt( sync_type sync_type, expr* barriers )
             | If      ( expr cond, stmt* body,  stmt* orelse )
             | For     ( sym iter,  expr cond,   stmt* body )
-            -- zip_size_annotations[n] annotates the n-th allocated tensor dimension
-            | Alloc   ( sym name, type type, allocable? mem, size_annotation* zip_size_annotations )
-            | Call    ( loopir_proc f, expr* args, expr? trailing_barrier_expr )
+            | Alloc   ( sym name, type type, allocable? mem )
+            | Call    ( loopir_proc f, expr* args )
             attributes( srcinfo srcinfo )
 
     expr    = Read    ( sym name, expr* idx )
@@ -245,7 +221,6 @@ module UAST {
             | USub    ( expr arg ) -- i.e.  -(...)
             | BinOp   ( op op, expr lhs, expr rhs )
             | Extern( extern f, expr* args )
-            | BarrierExpr( sym name, w_access* idx )
             | WindowExpr( sym name, w_access* idx, special_window? special_window )
             | StrideExpr( sym name, int dim )
             | LoopRange( expr lo, expr hi, loop_mode loop_mode ) -- only use for loop cond
@@ -273,9 +248,7 @@ module UAST {
             | Size  ()
             | Index ()
             | Stride()
-            | Tensor( expr *hi, bool is_window, type type, expr? ring_guarded_by )
-            | WithContext()
-            | Barrier( expr? ring_guarded_by, expr *hi )
+            | Tensor( expr *hi, bool is_window, type type )
 } """,
     ext_types={
         "name": validators.instance_of(Identifier, convert=True),
@@ -289,8 +262,6 @@ module UAST {
         "op": validators.instance_of(Operator, convert=True),
         "srcinfo": SrcInfo,
         "loop_mode": LoopMode,
-        "sync_type": SyncType,
-        "size_annotation": SizeAnnotation,
     },
     memoize={
         "Num",
@@ -349,7 +320,6 @@ module PAST {
         "name": validators.instance_of(IdentifierOrHole, convert=True),
         "op": validators.instance_of(Operator, convert=True),
         "srcinfo": SrcInfo,
-        "sync_type": SyncType,
     },
 )
 
@@ -380,8 +350,6 @@ class T:
     Error = LoopIR.Error
     Tensor = LoopIR.Tensor
     Window = LoopIR.WindowType
-    Barrier = LoopIR.Barrier
-    WithContextT = LoopIR.WithContext
     type = LoopIR.type
     R = Num()
     e4m3 = E4M3()
@@ -402,12 +370,9 @@ class T:
     bool = Bool()  # note: accessed as T.bool outside this module
     int = Int()
     index = Index()
-    plain_size = Size(None)
+    size = Size()
     stride = Stride()
     err = Error()
-    # Spork extensions
-    with_context = WithContextT()
-    barrier = LoopIR.Barrier(None, [])
 
 
 # str to UAST type instance (see ScalarInfo, it adds to this)
@@ -417,16 +382,13 @@ uast_prim_types = {
 
 
 # UAST to LoopIR non-parameterized types (see ScalarInfo, it adds to this)
-# 2026-04-05: UAST.Size now has to be handled specially due to size_annotation.
 loopir_from_uast_metatype_table = {
     UAST.Num: T.R,
     UAST.Int: T.int,
     UAST.Index: T.index,
     UAST.Stride: T.stride,
     UAST.Bool: T.bool,
-    # 2025-06-30: added back for practicality, but Size needs to be handled
-    # specially at least in UAST/LoopIR type check.
-    UAST.Size: T.plain_size,
+    UAST.Size: T.size,
 }
 
 # ScalarInfo.extclass adds to this
@@ -553,10 +515,9 @@ def scalar_mem_global(t):
 
 @extclass(UAST.Tensor)
 @extclass(UAST.Num)
-@extclass(UAST.Barrier)
 @extclass_UAST_concrete_scalars
 def shape(t):
-    shp = t.hi if isinstance(t, (UAST.Tensor, UAST.Barrier)) else []
+    shp = t.hi if isinstance(t, UAST.Tensor) else []
     return shp
 
 
@@ -567,8 +528,6 @@ del shape
 def basetype(t):
     if isinstance(t, UAST.Tensor):
         t = t.type
-    elif isinstance(t, UAST.Barrier):
-        t = UAST.Barrier([])
     return t
 
 
@@ -618,11 +577,6 @@ del as_tensor_type
 @extclass(T.Tensor)
 def shape(t):
     assert not isinstance(t.type, T.Tensor), "expect no nesting"
-    return t.hi
-
-
-@extclass(T.Barrier)
-def shape(t):
     return t.hi
 
 
@@ -711,23 +665,6 @@ del is_dense_tensor
 
 
 @extclass(LoopIR.type)
-@extclass(UAST.type)
-def get_ring_guarded_by(t):
-    return None
-
-
-@extclass(LoopIR.Tensor)
-@extclass(UAST.Tensor)
-@extclass(LoopIR.Barrier)
-@extclass(UAST.Barrier)
-def get_ring_guarded_by(t):
-    return t.ring_guarded_by
-
-
-del get_ring_guarded_by
-
-
-@extclass(LoopIR.type)
 def is_numeric(t):
     return t.is_real_scalar() or isinstance(t, (T.Tensor, T.Window))
 
@@ -741,74 +678,6 @@ def is_bool(t):
 
 
 del is_bool
-
-
-@extclass(LoopIR.expr)
-def get_size_annotation(t):
-    return t.type.get_size_annotation()
-
-
-@extclass(LoopIR.type)
-def get_size_annotation(t):
-    return None
-
-
-@extclass(LoopIR.Size)
-def get_size_annotation(t):
-    return t.annotation
-
-
-del get_size_annotation
-
-
-@extclass(LoopIR.Alloc)
-@extclass(LoopIR.Free)
-@extclass(LoopIR.type)
-def get_managed_ring_buffer_dimension_depth(node):
-    """(dimension index, ring buffer depth) of managed ring buffer dimension
-
-    None, None if no such dimension. Error if multiple such dimensions.
-    """
-
-    if isinstance(node, LoopIR.type):
-        srcinfo = "(no srcinfo for type)"
-        t = node
-    else:
-        srcinfo = node.srcinfo
-        t = node.type
-    if not isinstance(t, (LoopIR.Tensor, LoopIR.Barrier)):
-        return None, None
-    dims = [
-        i
-        for i, e in enumerate(t.hi)
-        if isinstance(e.get_size_annotation(), ring_buffer_by)
-    ]
-    if not dims:
-        return None, None
-    elif len(dims) > 1:
-        raise ValueError(
-            f"{srcinfo}: multiple managed ring buffer dimensions in {node}"
-        )
-    else:
-        dim = dims[0]
-        return dim, t.hi[dim].get_size_annotation().depth
-
-
-del get_managed_ring_buffer_dimension_depth
-
-
-@extclass(LoopIR.Alloc)
-@extclass(LoopIR.Free)
-def require_managed_ring_buffer_dimension_depth(s):
-    dim, depth = s.get_managed_ring_buffer_dimension_depth()
-    if dim is None:
-        raise ValueError(
-            f"{s.srcinfo}: missing managed ring buffer dimensions "
-            f"in the non-distributed dimensions of {s}"
-        )
-
-
-del require_managed_ring_buffer_dimension_depth
 
 
 @extclass(LoopIR.type)
@@ -846,8 +715,6 @@ def basetype(t):
     elif isinstance(t, T.Tensor):
         assert not t.type.is_tensor_or_window()
         return t.type
-    elif isinstance(t, T.Barrier):
-        return T.barrier
     else:
         return t
 
@@ -858,12 +725,7 @@ del basetype
 @extclass(LoopIR.type)
 def with_basetype(typ, basetyp):
     assert typ.is_numeric() == basetyp.is_numeric()
-    return basetyp  # Specialized below for Barrier, Tensor, Window
-
-
-@extclass(LoopIR.Barrier)
-def with_basetype(typ, basetyp):
-    assert 0, "Cannot set basetype of barrier"
+    return basetyp  # Specialized below for Tensor, Window
 
 
 @extclass(LoopIR.Tensor)
@@ -878,99 +740,6 @@ def with_basetype(typ, basetyp):
     return typ.update(src_type=new_src_type, as_tensor=new_as_tensor)
 
 
-def LoopIR_Fence(L1: Sync_tl, L2: Sync_tl, srcinfo: SrcInfo):
-    name = Sym("Fence")  # Sym as internal unique ID for Fence.
-    barriers = [LoopIR.BarrierExpr(name, [], T.barrier, srcinfo)]
-    return LoopIR.SyncStmt(fence_type(L1, L2), barriers, srcinfo)
-
-
-@extclass(LoopIR.BarrierExpr)
-def multicast_flags(e):
-    return tuple(isinstance(w, LoopIR.Interval) for w in e.idx)
-
-
-del multicast_flags
-
-
-@extclass(LoopIR.SyncStmt)
-def multicasts(s):
-    return tuple(e.multicast_flags() for e in s.barriers)
-
-
-del multicasts
-
-
-@extclass(LoopIR.SyncStmt)
-def forbid_multicast(s, reason):
-    for e in s.barriers:
-        for w in e.idx:
-            if isinstance(w, LoopIR.Interval):
-                raise ValueError(
-                    f"{s.srcinfo}: Unsupported multicast ({w}) in {e}; {reason}"
-                )
-
-
-@extclass(LoopIR.SyncStmt)
-def home_barrier_expr(s) -> LoopIR.BarrierExpr:
-    """Give expression for the home barrier, e.g.
-
-    Arrive(...) >> foo[a, :] >> foo[:, b]
-
-    becomes foo[a, b]"""
-    if not s.barriers:
-        raise ValueError(f"{s.srcinfo}: {s} missing >> trailing barrier exprs")
-
-    e0 = s.barriers[0]
-    nm = e0.name
-    dim = len(e0.idx)
-    idx = [None] * dim
-
-    for expr_idx in range(len(s.barriers)):
-        e = s.barriers[expr_idx]
-        if e.name != nm:
-            raise ValueError(
-                f"{s.srcinfo}: cannot arrive on different barrier variables {e} and {e0}"
-            )
-        for dim_idx in range(dim):
-            this_idx = e.idx[dim_idx]
-            if isinstance(this_idx, LoopIR.Point):
-                pt = this_idx.pt
-                if old_idx := idx[dim_idx]:
-                    lcmp = LoopIR_Compare()
-                    if not lcmp.match_e(old_idx.pt, pt):
-                        raise ValueError(
-                            f"{s.srcinfo}: mismatch on idx[{dim_idx}]:\n"
-                            f"saw: {old_idx.pt} @ {old_idx.pt.srcinfo}\n"
-                            f"saw: {pt} @ {pt.srcinfo}\n"
-                        )
-                else:
-                    idx[dim_idx] = this_idx
-
-    for dim_idx, w in enumerate(idx):
-        if w is None:
-            raise ValueError(
-                f"{s.srcinfo}: at least one trailing barrier expression must have idx[{dim_idx}] be a point, not an interval {s.barriers[0].idx[dim_idx]} (in {s})"
-            )
-
-    return LoopIR.BarrierExpr(nm, idx, T.barrier, s.srcinfo)
-
-
-del home_barrier_expr
-
-
-@extclass(LoopIR.type)
-def is_barrier(t):
-    return False
-
-
-@extclass(LoopIR.Barrier)
-def is_barrier(t):
-    return True
-
-
-del is_barrier
-
-
 @extclass(LoopIR.stmt)
 def is_loop(s):
     return False
@@ -982,34 +751,6 @@ def is_loop(s):
 
 
 del is_loop
-
-
-@extclass(LoopIR.proc)
-def proc_instr_tl(f) -> Instr_tl:
-    """Return instr-tl in scope needed to call a proc.
-
-    For now, any non-instr procs are assumed to require 1 CPU thread.
-    """
-    if f.instr:
-        return f.instr.instr_tl
-    return cpu_in_order_instr
-
-
-del proc_instr_tl
-
-
-@extclass(LoopIR.proc)
-def proc_coll_unit(f):
-    """Return collective unit needed to call a proc.
-
-    For now, any non-instr procs are assumed to require 1 CPU thread.
-    """
-    if f.instr:
-        return f.instr.coll_unit
-    return standalone_thread
-
-
-del proc_coll_unit
 
 
 @extclass(LoopIR.proc)
@@ -1033,9 +774,9 @@ def chain_window_idx(idx0, idx1, extent_to_modify=None, one=None):
 
     Optionally, if extent_to_modify is a list, then modify it in-place
     so that "one" values are inserted at each index where idx0
-    had a point expression (this is used in camspork, to convert
-    extents expressed in the coordinate space of the window to
-    coordinate space of the underlying tensor.
+    had a point expression (to convert extents expressed in the
+    coordinate space of the window to coordinate space of the
+    underlying tensor).
 
     """
 
@@ -1086,7 +827,7 @@ def create_window_type(in_name: Sym, in_typ: LoopIR.type, idx):
     """Construct a derived window type from any tensor or window type"""
     assert isinstance(in_name, Sym)
     window_shape = build_window_shape(idx)
-    as_tensor = T.Tensor(window_shape, True, in_typ.basetype(), None)
+    as_tensor = T.Tensor(window_shape, True, in_typ.basetype())
 
     if isinstance(in_typ, T.Tensor):
         # in_typ is dense tensor or window parameter
@@ -1410,28 +1151,13 @@ class LoopIR_Rewrite:
                 ]
         elif isinstance(s, LoopIR.Call):
             new_args = self.map_exprs(s.args)
-            old_bar = s.trailing_barrier_expr
-            new_bar = None
-            if old_bar is not None:
-                new_bar = self.map_e(old_bar)
-                assert new_bar is None or isinstance(new_bar, LoopIR.BarrierExpr)
-            if new_args is not None or new_bar is not None:
-                return [
-                    s.update(
-                        args=new_args or s.args,
-                        trailing_barrier_expr=new_bar or old_bar,
-                    )
-                ]
+            if new_args is not None:
+                return [s.update(args=new_args)]
 
         elif isinstance(s, (LoopIR.Alloc, LoopIR.Free)):
             new_type = self.map_t(s.type)
             if new_type:
                 return [s.update(type=new_type or s.type)]
-        elif isinstance(s, LoopIR.SyncStmt):
-            new_barriers = self._map_list(self.map_e, s.barriers)
-            if new_barriers:
-                return [s.update(barriers=new_barriers)]
-            return None
         elif isinstance(s, LoopIR.Pass):
             return None
         else:
@@ -1465,7 +1191,7 @@ class LoopIR_Rewrite:
                     args=new_args or e.args,
                     type=new_type or e.type,
                 )
-        elif isinstance(e, (LoopIR.USub, LoopIR.ManagedRingBufferIdx)):
+        elif isinstance(e, LoopIR.USub):
             new_arg = self.map_e(e.arg)
             new_type = self.map_t(e.type)
             if any((new_arg, new_type)):
@@ -1473,7 +1199,7 @@ class LoopIR_Rewrite:
                     arg=new_arg or e.arg,
                     type=new_type or e.type,
                 )
-        elif isinstance(e, (LoopIR.WindowExpr, LoopIR.BarrierExpr)):
+        elif isinstance(e, LoopIR.WindowExpr):
             new_idx = self._map_list(self.map_w_access, e.idx)
             new_type = self.map_t(e.type)
             if any((new_idx is not None, new_type)):
@@ -1508,16 +1234,8 @@ class LoopIR_Rewrite:
         if isinstance(t, T.Tensor):
             new_hi = self.map_exprs(t.hi)
             new_type = self.map_t(t.type)
-            # TODO test this 2026-04-05
-            new_guarded_by = t.ring_guarded_by and self.map_e(t.ring_guarded_by)
-            if new_guarded_by is not None:
-                new_guarded_by = new_guarded_by.update(idx=[])
-            if (new_hi is not None) or new_type or new_guarded_by:
-                return t.update(
-                    hi=new_hi or t.hi,
-                    type=new_type or t.type,
-                    ring_guarded_by=new_guarded_by or t.ring_guarded_by,
-                )
+            if (new_hi is not None) or new_type:
+                return t.update(hi=new_hi or t.hi, type=new_type or t.type)
         elif isinstance(t, T.Window):
             new_src_type = self.map_t(t.src_type)
             new_as_tensor = self.map_t(t.as_tensor)
@@ -1527,16 +1245,6 @@ class LoopIR_Rewrite:
                     src_type=new_src_type or t.src_type,
                     as_tensor=new_as_tensor or t.as_tensor,
                     idx=new_idx or t.idx,
-                )
-        elif isinstance(t, T.Barrier):
-            new_hi = self.map_exprs(t.hi)
-            # TODO test this 2026-04-05
-            new_guarded_by = t.ring_guarded_by and self.map_e(t.ring_guarded_by)
-            if new_guarded_by is not None:
-                new_guarded_by = new_guarded_by.update(idx=[])
-            if new_hi is not None or new_guarded_by:
-                return t.update(
-                    hi=new_hi, ring_guarded_by=new_guarded_by or t.ring_guarded_by
                 )
         return None
 
@@ -1601,13 +1309,8 @@ class LoopIR_Do:
         elif styp is LoopIR.Call:
             for e in s.args:
                 self.do_e(e)
-            if e := s.trailing_barrier_expr:
-                self.do_e(e)
         elif styp is LoopIR.Alloc:
             self.do_t(s.type)
-        elif styp is LoopIR.SyncStmt:
-            for e in s.barriers:
-                self.do_e(e)
         else:
             pass
 
@@ -1622,9 +1325,9 @@ class LoopIR_Do:
         elif etyp is LoopIR.Extern:
             for a in e.args:
                 self.do_e(a)
-        elif etyp in (LoopIR.USub, LoopIR.ManagedRingBufferIdx):
+        elif etyp is LoopIR.USub:
             self.do_e(e.arg)
-        elif etyp in (LoopIR.WindowExpr, LoopIR.BarrierExpr):
+        elif etyp is LoopIR.WindowExpr:
             for w in e.idx:
                 self.do_w_access(w)
         else:
@@ -1642,11 +1345,9 @@ class LoopIR_Do:
             assert False, "bad case"
 
     def do_t(self, t):
-        if isinstance(t, (T.Tensor, T.Barrier)):
+        if isinstance(t, T.Tensor):
             for i in t.hi:
                 self.do_e(i)
-            if e := t.ring_guarded_by:
-                self.do_e(e)
         elif isinstance(t, T.Window):
             self.do_t(t.src_type)
             self.do_t(t.as_tensor)
@@ -1706,17 +1407,6 @@ class LoopIR_Compare:
             )
         elif isinstance(s1, LoopIR.Pass):
             return True
-        elif isinstance(s1, LoopIR.SyncStmt):
-            # TODO test this
-            if s1.sync_type != s2.sync_type:
-                return False
-            if not s1.sync_type.is_split():
-                # Fence only requires sync_type equality.
-                # The hidden Sym (which is unique) should not stop equality.
-                return True
-            return len(s1.barriers) == len(s2.barriers) and all(
-                self.match_e(i1, i2) for i1, i2 in zip(s1.barriers, s2.barriers)
-            )
         elif isinstance(s1, LoopIR.If):
             return (
                 self.match_e(s1.cond, s2.cond)
@@ -1734,10 +1424,8 @@ class LoopIR_Compare:
         elif isinstance(s1, LoopIR.Alloc):
             return self.match_name(s1.name, s2.name) and self.match_t(s1.type, s2.type)
         elif isinstance(s1, LoopIR.Call):
-            return (
-                s1.f == s2.f
-                and all(self.match_e(a1, a2) for a1, a2 in zip(s1.args, s2.args))
-                and self.match_e(s1.trailing_barrier_expr, s2.trailing_barrier_expr)
+            return s1.f == s2.f and all(
+                self.match_e(a1, a2) for a1, a2 in zip(s1.args, s2.args)
             )
         elif isinstance(s1, LoopIR.WindowStmt):
             return self.match_name(s1.name, s2.name) and self.match_e(s1.rhs, s2.rhs)
@@ -1756,12 +1444,6 @@ class LoopIR_Compare:
             return e1.val == e2.val
         elif isinstance(e1, LoopIR.USub):
             return self.match_e(e1.arg, e2.arg)
-        elif isinstance(e1, LoopIR.ManagedRingBufferIdx):
-            return (
-                self.match_e(e1.arg, e2.arg)
-                and e1.ring_depth == e2.ring_depth
-                and e1.c_consumption == e2.c_consumption
-            )
         elif isinstance(e1, LoopIR.BinOp):
             return (
                 e1.op == e2.op
@@ -1773,10 +1455,6 @@ class LoopIR_Compare:
             return e1.f is e2.f and all(
                 self.match_e(a1, a2) for a1, a2 in zip(e1.args, e2.args)
             )
-        elif isinstance(e1, LoopIR.BarrierExpr):
-            return self.match_name(e1.name, e2.name) and all(
-                self.match_w_access(w1, w2) for w1, w2 in zip(e1.idx, e2.idx)
-            )
         elif isinstance(e1, LoopIR.WindowExpr):
             return self.match_name(e1.name, e2.name) and all(
                 self.match_w_access(w1, w2) for w1, w2 in zip(e1.idx, e2.idx)
@@ -1786,8 +1464,6 @@ class LoopIR_Compare:
         elif isinstance(e1, LoopIR.ReadConfig):
             # TODO: check configfield equality
             return e1.config == e2.config and e1.field == e2.field
-        elif e1 is None:
-            return e2 is None  # Trailing barrier expr needs this
         else:
             assert False, "bad case"
 
@@ -1814,8 +1490,6 @@ class LoopIR_Compare:
                 and self.match_t(t1.type, t2.type)
                 and all(self.match_e(i1, i2) for i1, i2 in zip(t1.hi, t2.hi))
             )
-        elif isinstance(t1, LoopIR.Barrier) and isinstance(t2, LoopIR.Barrier):
-            return all(self.match_e(i1, i2) for i1, i2 in zip(t1.hi, t2.hi))
         else:  # scalar
             return type(t1) == type(t2)
 
@@ -2010,7 +1684,6 @@ class FreeVars(LoopIR_Do):
         etyp = type(e)
         if (
             etyp is LoopIR.Read
-            or etyp is LoopIR.BarrierExpr
             or etyp is LoopIR.WindowExpr
             or etyp is LoopIR.StrideExpr
         ):
@@ -2065,18 +1738,6 @@ class Alpha_Rename(LoopIR_Rewrite):
                 return [((s2 and s2[0]) or s).update(name=new_name)]
             else:
                 return s2
-        elif isinstance(s, LoopIR.SyncStmt):
-            if s.sync_type.is_split():
-                return super().map_s(s)
-            else:
-                # Fence(...) stmt does not refer to allocated barrier variable
-                # and we must unique-ify its internal barrier name regardless
-                # of self.env; hence we handle this here specially.
-                assert len(s.barriers) == 1
-                bar_expr = s.barriers[0]
-                new_name = bar_expr.name.copy()
-                self.env[bar_expr.name] = new_name
-                return [s.update(barriers=[bar_expr.update(name=new_name)])]
         elif isinstance(s, LoopIR.Alloc):
             s2 = super().map_s(s)
             assert s.name not in self.env
@@ -2108,9 +1769,7 @@ class Alpha_Rename(LoopIR_Rewrite):
         return super().map_s(s)
 
     def map_e(self, e):
-        if isinstance(
-            e, (LoopIR.Read, LoopIR.BarrierExpr, LoopIR.WindowExpr, LoopIR.StrideExpr)
-        ):
+        if isinstance(e, (LoopIR.Read, LoopIR.WindowExpr, LoopIR.StrideExpr)):
             e2 = super().map_e(e)
             if new_name := self.env.get(e.name):
                 return (e2 or e).update(name=new_name)
@@ -2236,7 +1895,7 @@ class ReplacePrecision(LoopIR_Rewrite):
         return super().map_s(s)
 
     def map_e(self, e):
-        if isinstance(e, (LoopIR.Read, LoopIR.WindowExpr, LoopIR.BarrierExpr)):
+        if isinstance(e, (LoopIR.Read, LoopIR.WindowExpr)):
             if basetyp := self.rewrites.get(e.name):
                 return e.update(type=e.type.with_basetype(basetyp))
         else:
@@ -2448,13 +2107,13 @@ class LoopIR_Dependencies(LoopIR_Do):
                 process_reads()
                 self._lhs = None
 
-        elif isinstance(s, (LoopIR.Pass, LoopIR.Alloc, LoopIR.SyncStmt)):
+        elif isinstance(s, (LoopIR.Pass, LoopIR.Alloc)):
             pass
         else:
             assert False, "bad case"
 
     def do_e(self, e):
-        if isinstance(e, (LoopIR.Read, LoopIR.BarrierExpr, LoopIR.WindowExpr)):
+        if isinstance(e, (LoopIR.Read, LoopIR.WindowExpr)):
 
             def visit_idx(e):
                 if isinstance(e, LoopIR.Read):

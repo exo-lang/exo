@@ -111,9 +111,6 @@ class MemoryAnalysis:
                 used |= used_e(s.rhs)
             elif isinstance(s, LoopIR.WriteConfig):
                 used |= used_e(s.rhs)
-            elif isinstance(s, LoopIR.SyncStmt):
-                for e in s.barriers:
-                    used.add(get_base_name(e))
             elif isinstance(s, LoopIR.If):
                 used |= used_e(s.cond)
                 for b in s.body:
@@ -136,8 +133,6 @@ class MemoryAnalysis:
             elif isinstance(s, LoopIR.Call):
                 for e in s.args:
                     used |= used_e(e)
-                if e := s.trailing_barrier_expr:
-                    used.add(get_base_name(e))
             elif isinstance(s, LoopIR.WindowStmt):
                 # mem_s handles setting up the alias.
                 used |= used_e(s.rhs)
@@ -216,7 +211,6 @@ class MemoryAnalysis:
 
         if (
             styp is LoopIR.Pass
-            or styp is LoopIR.SyncStmt
             or styp is LoopIR.Assign
             or styp is LoopIR.Reduce
             or styp is LoopIR.WriteConfig
@@ -259,33 +253,6 @@ class MemoryAnalysis:
                         )
                 if sa.type.is_win():
                     self.check_window_expr(ca, cmem)
-
-            # Check trailing barrier expression
-            bar: LoopIR.BarrierExpr = s.trailing_barrier_expr
-            instr_info: InstrInfo = s.f.instr
-            barrier_mechanism = None
-            if instr_info is not None:
-                barrier_mechanism = instr_info.barrier_mechanism
-            assert bar is None or isinstance(
-                bar, LoopIR.BarrierExpr
-            ), "typecheck should have caught this"
-            if barrier_mechanism is None:
-                if bar is not None:
-                    raise TypeError(
-                        f"{s.srcinfo}: {s.f.name} does not take trailing barrier expression >> {bar}"
-                    )
-            else:
-                wrong = None
-                if bar is None:
-                    wrong = "<missing BarrierExpr>"
-                elif not issubclass(
-                    actual_type := self.mem_env[bar.name], barrier_mechanism
-                ):
-                    wrong = f">> {bar} @ {actual_type.name()}"
-                if wrong:
-                    raise TypeError(
-                        f"{s.srcinfo}: {s.f.name} requires trailing barrier expression in {barrier_mechanism.name()}, not {wrong}"
-                    )
 
             return s
 

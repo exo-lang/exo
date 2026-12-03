@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from exo import ParseFragmentError, proc, DRAM, Procedure, config, ring_buffer_by
+from exo import ParseFragmentError, proc, DRAM, Procedure, config
 import exo.scalars
 from exo.libs.memories import GEMM_SCRATCH
 from exo.stdlib.scheduling import *
-from exo.platforms.cuda import *
-from exo.platforms.Sm80 import *
-from exo.platforms.Sm90 import *
 from exo.platforms.x86 import *
 from exo.API_types import *
 
@@ -2005,30 +2002,6 @@ def test_simple_unroll3():
         bar = unroll_loop(bar, "i")
 
 
-def test_unroll_alloc_and_sync(golden):
-    """Each unrolled copy gets its own allocations, and sync statements
-    (including Fence, which has a hidden barrier Sym) are renamed too.
-    The golden checks that Arrive/Await print the renamed barrier (bar_1)."""
-
-    @proc
-    def bar(x: f32[256] @ CudaGmemLinear):
-        with CudaDeviceFunction(blockDim=128):
-            for task in cuda_tasks(0, 1):
-                for i in seq(0, 2):
-                    A: f32[128] @ CudaSmemLinear
-                    bar: barrier[1 @ ring_buffer_by(1)] @ CudaMbarrier
-                    for t in cuda_threads(0, 128):
-                        A[t] = x[i * 128 + t]
-                    Arrive(cuda_in_order, 1) >> bar[0]
-                    Await(bar[0], cuda_in_order, 0)
-                    for t in cuda_threads(0, 128):
-                        x[i * 128 + t] = A[127 - t]
-                    Fence(cuda_in_order, cuda_in_order)
-
-    bar = unroll_loop(bar, "i")
-    assert str(bar) == golden
-
-
 def test_simple_inline(golden):
     @proc
     def foo(x: i8, y: i8, z: i8):
@@ -3888,146 +3861,6 @@ def test_join_loops_fail_body_len():
     # The message should give the tightest stmt possible, not the for j loop.
 
 
-join_loops_wrong_loop_mode_bug = 1
-join_loops_fence_arrive_bug = 2
-join_loops_fence_await_bug = 3
-join_loops_wrong_first_sync_tl_bug = 4
-join_loops_wrong_second_sync_tl_bug = 5
-
-join_loops_different_barrier_expr_bug = 6
-join_loops_missing_barrier_expr_bug = 7
-
-join_loops_wrong_await_N_bug = 8
-join_loops_wrong_await_sync_tl_bug = 9
-
-
-def mkproc_join_loops_cuda(bug):
-    # These tests check LoopIR_Compare for SyncStmt, which is new in Exo-GPU
-
-    if bug == join_loops_wrong_loop_mode_bug:
-        test_unit = cuda_cta_in_cluster
-    else:
-        test_unit = 2 * cuda_cta_in_cluster
-
-    @proc
-    def foo(n: size):
-        with CudaDeviceFunction(clusterDim=4, blockDim=128):
-            bar: barrier[2, 2] @ CudaMbarrier
-            for i in cuda_tasks(0, n):
-                for m_cta in cuda_threads(0, 2, unit=2 * cuda_cta_in_cluster):
-                    for n_cta in cuda_threads(0, 2, unit=cuda_cta_in_cluster):
-                        # (A)
-                        Fence(Sm80_cp_async, cuda_in_order)
-                        # (B)
-                        Arrive(cuda_in_order) >> bar[m_cta, :] >> bar[:, n_cta]
-                        # (C)
-                        Await(bar[m_cta, n_cta], cuda_in_order, ~0)
-            for i in cuda_tasks(n, n + 2):
-                for m_cta in cuda_threads(0, 2, unit=test_unit):
-                    for n_cta in cuda_threads(0, 2, unit=cuda_cta_in_cluster):
-                        # (A) Fence(Sm80_cp_async, cuda_in_order)
-                        if bug == join_loops_fence_arrive_bug:
-                            Arrive(Sm80_cp_async) >> bar[m_cta, n_cta]
-                        elif bug == join_loops_fence_await_bug:
-                            Await(bar[m_cta, n_cta], cuda_in_order, ~0)
-                        elif bug == join_loops_wrong_first_sync_tl_bug:
-                            Fence(cuda_in_order, cuda_in_order)
-                        elif bug == join_loops_wrong_second_sync_tl_bug:
-                            Fence(cuda_in_order, cuda_generic_and_async_proxy)
-                        else:
-                            Fence(Sm80_cp_async, cuda_in_order)
-                        # (B) Arrive(cuda_in_order) >> bar[m_cta, :] >> bar[:, n_cta]
-                        if bug == join_loops_different_barrier_expr_bug:
-                            Arrive(cuda_in_order) >> bar[m_cta, :] >> bar[m_cta, n_cta]
-                        elif bug == join_loops_missing_barrier_expr_bug:
-                            Arrive(cuda_in_order) >> bar[m_cta, :]
-                        else:
-                            Arrive(cuda_in_order) >> bar[m_cta, :] >> bar[:, n_cta]
-                        # (C) Await(bar[m_cta, n_cta], cuda_in_order, ~0)
-                        if bug == join_loops_wrong_await_N_bug:
-                            Await(bar[m_cta, n_cta], cuda_in_order, ~1)
-                        elif bug == join_loops_wrong_await_sync_tl_bug:
-                            Await(bar[m_cta, n_cta], cuda_generic_and_async_proxy, ~0)
-                        else:
-                            Await(bar[m_cta, n_cta], cuda_in_order, ~0)
-
-    return simplify(foo)
-
-
-def mktest_join_loops_cuda(bug, s1="", s2=""):
-    def the_test():
-        p = mkproc_join_loops_cuda(bug)
-        if not bug:
-            print(p)
-            p = join_loops(p, p.find_loop("i"), p.find_loop("i #1"))
-        else:
-            with pytest.raises(SchedulingError) as exc:
-                p = join_loops(p, p.find_loop("i"), p.find_loop("i #1"))
-            msg = str(exc.value)
-            assert f"s1: {s1}" in msg
-            assert f"s2: {s2}" in msg
-
-    return the_test
-
-
-test_join_loops_cuda_positive = mktest_join_loops_cuda(0)
-
-test_join_loops_wrong_loop_mode = mktest_join_loops_cuda(
-    join_loops_wrong_loop_mode_bug,
-    "for m_cta in cuda_threads(0, 2, unit=2 * cuda_cta_in_cluster):",
-    "for m_cta in cuda_threads(0, 2, unit=cuda_cta_in_cluster):",
-)
-
-test_join_loops_fence_arrive = mktest_join_loops_cuda(
-    join_loops_fence_arrive_bug,
-    "Fence(Sm80_cp_async, cuda_in_order)",
-    "Arrive(Sm80_cp_async, 1) >> bar[m_cta, n_cta]",
-)
-
-test_join_loops_fence_await = mktest_join_loops_cuda(
-    join_loops_fence_await_bug,
-    "Fence(Sm80_cp_async, cuda_in_order)",
-    "Await(bar[m_cta, n_cta], cuda_in_order, ~0)",
-)
-
-test_join_loops_wrong_first_sync_tl = mktest_join_loops_cuda(
-    join_loops_wrong_first_sync_tl_bug,
-    "Fence(Sm80_cp_async, cuda_in_order)",
-    "Fence(cuda_in_order, cuda_in_order)",
-)
-
-test_join_loops_wrong_second_sync_tl = mktest_join_loops_cuda(
-    join_loops_wrong_second_sync_tl_bug,
-    "Fence(Sm80_cp_async, cuda_in_order)",
-    "Fence(cuda_in_order, cuda_generic_and_async_proxy)",
-)
-
-test_join_loops_different_barrier_expr = mktest_join_loops_cuda(
-    join_loops_different_barrier_expr_bug,
-    "Arrive(cuda_in_order, 1) >> bar[m_cta, 0:2] >> bar[0:2, n_cta]",
-    "Arrive(cuda_in_order, 1) >> bar[m_cta, 0:2] >> bar[m_cta, n_cta]",
-)
-
-test_join_loops_missing_barrier_expr = mktest_join_loops_cuda(
-    join_loops_missing_barrier_expr_bug,
-    "Arrive(cuda_in_order, 1) >> bar[m_cta, 0:2] >> bar[0:2, n_cta]",
-    "Arrive(cuda_in_order, 1) >> bar[m_cta, 0:2]",
-)
-
-test_join_loops_wrong_await_N = mktest_join_loops_cuda(
-    join_loops_wrong_await_N_bug,
-    "Await(bar[m_cta, n_cta], cuda_in_order, ~0)",
-    "Await(bar[m_cta, n_cta], cuda_in_order, ~1)",
-)
-
-test_join_loops_wrong_await_sync_tl = mktest_join_loops_cuda(
-    join_loops_wrong_await_sync_tl_bug,
-    "Await(bar[m_cta, n_cta], cuda_in_order, ~0)",
-    "Await(bar[m_cta, n_cta], cuda_generic_and_async_proxy, ~0)",
-)
-# End GPU tests
-
-
 def test_replace_once(golden):
     @proc
     def bar(src: f32[8] @ DRAM):
@@ -5041,35 +4874,3 @@ def test_unsafe_remove_if_non_if_error():
 
     with pytest.raises(SchedulingError, match="Expected cursor to if statement"):
         unsafe_remove_if(foo, foo.find_loop("i"), False)
-
-
-def _unsafe_remove_if_with_proc():
-    @proc
-    def foo(x: f32[128] @ CudaGmemLinear, a: bool):
-        with CudaDeviceFunction(blockDim=256):
-            for task in cuda_tasks(0, 1):
-                with CudaWarps(0, 4):
-                    for tid in cuda_threads(0, 128):
-                        if a:
-                            x[tid] = 1.0
-
-    return foo
-
-
-def test_unsafe_remove_if_with_error():
-    """A with statement (smuggled as an if in LoopIR) is not an if to remove."""
-    foo = _unsafe_remove_if_with_proc()
-    with_c = foo.find_loop("task").body()[0]
-    with pytest.raises(SchedulingError, match="Cannot remove with statement"):
-        unsafe_remove_if(foo, with_c, False)
-
-
-def test_unsafe_remove_if_recursive_keeps_with():
-    """Recursive removal descends into with statements but keeps them."""
-    foo = _unsafe_remove_if_with_proc()
-    p = unsafe_remove_if(foo, foo.find_loop("task"), True)
-    text = str(p)
-    assert "with CudaDeviceFunction" in text, text
-    assert "with CudaWarps" in text, text
-    assert "if a" not in text, text
-    assert p.find_loop("tid").body()[0] == p.find("x[_] = _")

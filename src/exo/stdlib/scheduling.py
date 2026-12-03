@@ -37,11 +37,6 @@ from ..API_scheduling import (
     call_eqv,
     insert_noop_call,
     # sync
-    insert_fence,
-    insert_barrier_alloc,
-    insert_arrive,
-    insert_await,
-    set_trailing_barrier_expr,
     #
     # precision, memory, and window annotation setting
     set_precision,
@@ -59,8 +54,6 @@ from ..API_scheduling import (
     rearrange_dim,
     divide_dim,
     mult_dim,
-    set_dim_size_annotation,
-    set_ring_guarded_by,
     sink_alloc,
     lift_alloc,
     delete_buffer,
@@ -90,7 +83,6 @@ from ..API_scheduling import (
     remove_loop,
     unsafe_remove_if,
     add_loop,
-    wrap_with_context,
     add_if,
     unroll_loop,
     #

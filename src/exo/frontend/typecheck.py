@@ -2,22 +2,17 @@ from ..core.memory import *
 
 from ..core.extern import Extern_Typecheck_Error
 from ..core.prelude import Sym
-from ..core.size_annotation import NoSizeAnnotation
-from ..spork.base_with_context import BaseWithContext
 
 from ..core.LoopIR import (
     T,
     UAST,
     LoopIR,
-    LoopIR_Fence,
     LoopIR_Dependencies,
     get_writeconfigs,
     get_loop_iters,
     create_window_type,
     loopir_from_uast_metatype_table,
 )
-
-from ..spork.sync_types import SyncType, fence_type
 
 
 # --------------------------------------------------------------------------- #
@@ -111,7 +106,7 @@ class TypeChecker:
 
         args = []
         for a in proc.args:
-            typ = self.check_t(a, a.type)
+            typ = self.check_t(a.type)
             self.env[a.name] = typ
             mem = a.mem
             if mem is None:
@@ -211,7 +206,7 @@ class TypeChecker:
                 f"a non-numeric variable of type '{typ}'",
             )
             typ = T.err
-        elif len(idx) > 0 and not typ.is_barrier():
+        elif len(idx) > 0:
             self.err(node, f"cannot index a variable of type '{typ}'")
 
         return idx, typ
@@ -306,28 +301,9 @@ class TypeChecker:
             return [LoopIR.WriteConfig(stmt.config, stmt.field, rhs, stmt.srcinfo)]
         elif isinstance(stmt, UAST.Pass):
             return [LoopIR.Pass(stmt.srcinfo)]
-        elif isinstance(stmt, UAST.SyncStmt):
-            if stmt.sync_type.is_split():
-                barriers = [self.check_e(e) for e in stmt.barriers]
-                assert all(isinstance(e, LoopIR.BarrierExpr) for e in barriers)
-                assert stmt.sync_type.is_arrive() or len(barriers) == 1
-                return [LoopIR.SyncStmt(stmt.sync_type, barriers, stmt.srcinfo)]
-            else:
-                return [
-                    LoopIR_Fence(
-                        stmt.sync_type.first_sync_tl,
-                        stmt.sync_type.second_sync_tl,
-                        stmt.srcinfo,
-                    )
-                ]
-
         elif isinstance(stmt, UAST.If):
             cond = self.check_e(stmt.cond, is_index=True)
-            if (
-                cond.type != T.err
-                and cond.type != T.bool
-                and cond.type != T.with_context
-            ):
+            if cond.type != T.err and cond.type != T.bool:
                 self.err(cond, f"expected a bool expression")
             body = self.check_stmts(stmt.body)
             ebody = []
@@ -366,7 +342,7 @@ class TypeChecker:
                 assert False, "bad case"
 
         elif isinstance(stmt, UAST.Alloc):
-            typ = self.check_t(stmt, stmt.type)
+            typ = self.check_t(stmt.type)
             self.env[stmt.name] = typ
             mem = stmt.mem
             if mem is None:
@@ -379,10 +355,7 @@ class TypeChecker:
                         f"expected @{mem.__name__} annotation to subclass {cls.__name__}",
                     )
 
-            if typ.is_barrier():
-                expect_subclass(BarrierMechanism)
-            else:
-                expect_subclass(Memory)
+            expect_subclass(Memory)
             return [LoopIR.Alloc(stmt.name, typ, mem, stmt.srcinfo)]
 
         elif isinstance(stmt, UAST.Call):
@@ -403,11 +376,7 @@ class TypeChecker:
             ]
             check_call_types(self.err, args, stmt.f.args)
 
-            if bar := stmt.trailing_barrier_expr:
-                bar = self.check_e(bar)
-                assert isinstance(bar, LoopIR.BarrierExpr)
-
-            return [LoopIR.Call(stmt.f, args, bar, stmt.srcinfo)]
+            return [LoopIR.Call(stmt.f, args, stmt.srcinfo)]
         else:
             assert False, f"not a loopir in check_stmts {type(stmt)}"
 
@@ -435,12 +404,7 @@ class TypeChecker:
 
             return LoopIR.Interval(lo, hi, e.srcinfo)
 
-    def check_e(
-        self, e, is_index=False, allow_special_window=False, is_ring_guarded_by=False
-    ):
-        if is_ring_guarded_by and not isinstance(e, UAST.BarrierExpr):
-            self.err(e, f"ring_guarded_by mult be a BarrierExpr")
-            return LoopIR.BarrierExpr(Sym("error"), [], T.err, e.srcinfo)
+    def check_e(self, e, is_index=False, allow_special_window=False):
         if isinstance(e, UAST.Read):
             typ = self.env[e.name]
             # if we only partially accessed the base tensor/window,
@@ -461,25 +425,6 @@ class TypeChecker:
             else:
                 idx, typ = self.check_access(e, e.name, e.idx, lvalue=False)
                 return LoopIR.Read(e.name, idx, typ, e.srcinfo)
-
-        elif isinstance(e, UAST.BarrierExpr):
-            in_typ = self.env[e.name]
-            if not in_typ.is_barrier():
-                self.err(
-                    e, f"BarrierExpr requires barrier type, not {e.name}: {in_typ}"
-                )
-                return LoopIR.BarrierExpr(e.name, [], T.err, e.srcinfo)
-            in_shape = in_typ.shape()
-            if (0 if is_ring_guarded_by else len(in_shape)) != len(e.idx):
-                self.err(
-                    e,
-                    f"expected {len(in_shape)} indices for BarrierExpr "
-                    f"but got {len(e.idx)}",
-                )
-                return LoopIR.BarrierExpr(e.name, [], T.err, e.srcinfo)
-            idx = [self.check_w_access(w, t) for w, t in zip(e.idx, in_shape)]
-            # Correct shape of in_typ if anything downstream needs it.
-            return LoopIR.BarrierExpr(e.name, idx, in_typ, e.srcinfo)
 
         elif isinstance(e, UAST.WindowExpr):
             in_typ = self.env[e.name]
@@ -518,15 +463,11 @@ class TypeChecker:
             return LoopIR.WindowExpr(e.name, idx, w_typ, e.srcinfo)
 
         elif isinstance(e, UAST.Const):
-            if isinstance(e.val, BaseWithContext):
-                # TODO remove BaseWithContext hack when we add a with node to LoopIR.
-                ty = T.with_context
-            else:
-                ty = {
-                    float: T.R,
-                    bool: T.bool,
-                    int: T.int if is_index else T.R,
-                }.get(type(e.val))
+            ty = {
+                float: T.R,
+                bool: T.bool,
+                int: T.int if is_index else T.R,
+            }.get(type(e.val))
             if not ty:
                 self.err(
                     e,
@@ -635,7 +576,7 @@ class TypeChecker:
                         if lhs.type == T.index or rhs.type == T.index:
                             typ = T.index
                         elif lhs.type.is_size() and rhs.type.is_size():
-                            typ = T.plain_size
+                            typ = T.size
                         else:
                             typ = T.int
 
@@ -691,41 +632,19 @@ class TypeChecker:
         else:
             assert False, "not a LoopIR in check_e"
 
-    def check_t(self, node, typ):
-        def check_hi():
-            if isinstance(node, UAST.Alloc):
-                size_annotations = node.zip_size_annotations
-            else:
-                size_annotations = [None] * len(typ.hi)
-            assert len(size_annotations) == len(typ.hi)
+    def check_t(self, typ):
+        if type(typ) in TypeChecker._typ_table:
+            return TypeChecker._typ_table[type(typ)]
+        elif isinstance(typ, UAST.Tensor):
             hi = [self.check_e(h, is_index=True) for h in typ.hi]
-            for dim_idx, h in enumerate(hi):
+            sub_typ = self.check_t(typ.type)
+            for h in hi:
                 if not h.type.is_indexable():
                     self.err(
                         h,
                         "expected array size expression "
                         "to have type 'size' or type 'index'",
                     )
-                if ann := size_annotations[dim_idx]:
-                    hi[dim_idx] = h.update(type=LoopIR.Size(ann))
-            return hi
-
-        if type(typ) in TypeChecker._typ_table:
-            return TypeChecker._typ_table[type(typ)]
-        elif isinstance(typ, UAST.Size):
-            return T.Size(None)
-        elif isinstance(typ, UAST.Bool):
-            return T.bool
-        elif isinstance(typ, UAST.Tensor):
-            ring_guarded_by = typ.ring_guarded_by
-            if ring_guarded_by is not None:
-                ring_guarded_by = self.check_e(ring_guarded_by, is_ring_guarded_by=True)
-            sub_typ = self.check_t(node, typ.type)
-            return T.Tensor(check_hi(), typ.is_window, sub_typ, ring_guarded_by)
-        elif isinstance(typ, UAST.Barrier):
-            ring_guarded_by = typ.ring_guarded_by
-            if ring_guarded_by is not None:
-                ring_guarded_by = self.check_e(ring_guarded_by, is_ring_guarded_by=True)
-            return T.Barrier(ring_guarded_by, check_hi())
+            return T.Tensor(hi, typ.is_window, sub_typ)
         else:
             assert False, "bad case"

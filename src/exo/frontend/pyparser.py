@@ -15,14 +15,10 @@ from .. import scalars as scalars_module
 from ..core.configs import Config
 from ..core.LoopIR import UAST, PAST, front_ops
 from ..core.LoopIR import uast_prim_types as _prim_types
-from ..core.size_annotation import SizeAnnotation, to_size_annotation
 from ..core.prelude import *
 from ..core.extern import Extern
 from ..core.memory import MemWin, AllocableMemWin, Memory, SpecialWindow
-from ..spork.base_with_context import BaseWithContext, is_if_holding_with
 from ..core.loop_modes import LoopMode, loop_mode_dict
-from ..spork.sync_types import SyncType, fence_type, arrive_type, await_type
-from ..spork.timelines import Sync_tl, Instr_tl
 
 from typing import Any, Callable, Union, NoReturn, Optional
 import copy
@@ -615,7 +611,6 @@ _is_size = lambda x: isinstance(x, pyast.Name) and x.id == "size"
 _is_index = lambda x: isinstance(x, pyast.Name) and x.id == "index"
 _is_bool = lambda x: isinstance(x, pyast.Name) and x.id == "bool"
 _is_stride = lambda x: isinstance(x, pyast.Name) and x.id == "stride"
-_is_barrier = lambda x: isinstance(x, pyast.Name) and x.id == "barrier"
 
 
 class Parser:
@@ -928,9 +923,6 @@ class Parser:
                 )
             return UAST.Stride(), None
 
-        elif _is_barrier(typ_node):
-            self.err("Cannot pass barrier as argument")
-
         else:
             typ = self.parse_alloc_type(typ_node, is_arg=True)
 
@@ -948,7 +940,7 @@ class Parser:
 
             return typ, mem
 
-    def parse_alloc_typmem(self, node, zip_size_annotations=None):
+    def parse_alloc_typmem(self, node):
         if isinstance(node, pyast.BinOp) and isinstance(node.op, pyast.MatMult):
             # node.right == Name
             # x[n] @ DRAM
@@ -964,17 +956,15 @@ class Parser:
                 self.err(node, f"@{mem.__name__} must be AllocableMemWin subclass")
         else:
             mem = None
-        typ = self.parse_alloc_type(node, zip_size_annotations=zip_size_annotations)
+        typ = self.parse_alloc_type(node)
         if typ is None:
             # Catch-all error, shouldn't be handled here, but we do as a last
             # resort so we don't give an incomprehensible error.
             self.err(node, f"Failed to parse as allocation (name : type @ mem)")
         return typ, mem
 
-    def parse_alloc_type(
-        self, node, is_arg=False, ring_guarded_by=None, zip_size_annotations=None
-    ):
-        """Parse numeric type or barrier type"""
+    def parse_alloc_type(self, node, is_arg=False):
+        """Parse numeric type"""
         if isinstance(node, pyast.Subscript):
             if isinstance(node.value, pyast.List):
                 if is_arg is not True:
@@ -992,7 +982,7 @@ class Parser:
 
                 base = node.value.elts[0]
                 if not isinstance(base, pyast.Name) or base.id not in _prim_types:
-                    typ = self.parse_alloc_type(base, ring_guarded_by=ring_guarded_by)
+                    typ = self.parse_alloc_type(base)
                 else:
                     typ = _prim_types[base.id]
                 is_window = True
@@ -1000,7 +990,7 @@ class Parser:
                 typ = _prim_types[node.value.id]
                 is_window = False
             else:
-                typ = self.parse_alloc_type(node.value, ring_guarded_by=ring_guarded_by)
+                typ = self.parse_alloc_type(node.value)
                 is_window = False
 
             if sys.version_info[:3] >= (3, 9):
@@ -1023,32 +1013,15 @@ class Parser:
                         dims = [node.slice.value]
 
             # convert the dimension list into a full tensor type
-            if zip_size_annotations is None:
-                exprs = [self.parse_expr(idx) for idx in dims]
-            else:
-                exprs = []
-                assert len(zip_size_annotations) == 0
-                for idx in dims:
-                    u_idx, ann = self.parse_expr_with_size_annotation(idx)
-                    exprs.append(u_idx)
-                    zip_size_annotations.append(ann)
+            exprs = [self.parse_expr(idx) for idx in dims]
             if typ.shape():
                 self.err(node, "Use TypeName[x,y,...], not TypeName[x][y]...")
-            elif isinstance(typ, UAST.Barrier):
-                typ = typ.update(ring_guarded_by=ring_guarded_by, hi=exprs)
             else:
-                typ = UAST.Tensor(exprs, is_window, typ, ring_guarded_by)
+                typ = UAST.Tensor(exprs, is_window, typ)
 
             return typ
 
-        elif isinstance(node, pyast.Name) and node.id == "barrier":
-            return UAST.Barrier(ring_guarded_by, [])
         elif isinstance(node, pyast.Name) and node.id in _prim_types:
-            if ring_guarded_by is not None:
-                self.err(
-                    ring_guarded_by,
-                    f"Unexpected .guarded_by({ring_guarded_by}) for scalar type",
-                )
             return _prim_types[node.id]
         elif isinstance(node, pyast.Name) and (
             _is_size(node) or _is_stride(node) or _is_index(node) or _is_bool(node)
@@ -1057,29 +1030,6 @@ class Parser:
                 node, f"Cannot allocate an intermediate value of type {node.id}"
             )
         else:
-            if isinstance(node, pyast.Call):
-                f = node.func
-                if isinstance(f, pyast.Attribute):
-                    if f.attr == "ring_guarded_by":
-                        if len(node.args) != 1:
-                            self.err(f, "ring_guarded_by takes one argument")
-                        ring_guarded_by = self.parse_barrier_expr(node.args[0])
-                        u_type = self.parse_alloc_type(
-                            f.value,
-                            is_arg=is_arg,
-                            ring_guarded_by=ring_guarded_by,
-                            zip_size_annotations=zip_size_annotations,
-                        )
-                        if not isinstance(u_type, (UAST.Barrier, UAST.Tensor)):
-                            self.err(
-                                node, "Only Barrier and Tensor allow ring_guarded_by"
-                            )
-                        return u_type
-                    else:
-                        srcinfo = self.getsrcinfo(f)
-                        warnings.warn(
-                            f"{srcinfo}: Unrecognized name; did you mean ring_guarded_by?"
-                        )
             unquote_eval_result = self.try_eval_unquote(node)
             if len(unquote_eval_result) == 1:
                 unquoted = unquote_eval_result[0]
@@ -1126,7 +1076,7 @@ class Parser:
                         lambda stmts: rstmts.extend(stmts),
                     )
                 else:
-                    self.parse_spork_with(s, rstmts)
+                    self.err(s, "Expected unquote")
 
             elif isinstance(s, pyast.Expr) and isinstance(s.value, pyast.Set):
                 if len(s.value.elts) != 1:
@@ -1250,15 +1200,8 @@ class Parser:
                     if isinstance(s, pyast.AnnAssign):
                         nm = Sym(name_node.id)
                         self.exo_locals[name_node.id] = nm
-                        zip_size_annotations = []
-                        typ, mem = self.parse_alloc_typmem(
-                            s.annotation, zip_size_annotations=zip_size_annotations
-                        )
-                        rstmts.append(
-                            UAST.Alloc(
-                                nm, typ, mem, zip_size_annotations, self.getsrcinfo(s)
-                            )
-                        )
+                        typ, mem = self.parse_alloc_typmem(s.annotation)
+                        rstmts.append(UAST.Alloc(nm, typ, mem, self.getsrcinfo(s)))
 
                     do_fresh_assignment = False
 
@@ -1347,7 +1290,7 @@ class Parser:
 
                 rstmts.append(self.AST.If(cond, body, orelse, self.getsrcinfo(s)))
 
-            # ----- SyncStmt or Sub-routine call parsing
+            # ----- Sub-routine call parsing
             elif parsed := self.parse_if_call(s):
                 rstmts.append(parsed)
 
@@ -1378,38 +1321,14 @@ class Parser:
         if isinstance(s, pyast.Expr):
             s = s.value
 
-        # Parse trailing barrier expressions, if any.
-        barriers = []
-        while isinstance(s, pyast.BinOp):
-            op = s.op
-            if not isinstance(op, pyast.RShift):
-                self.err(
-                    s, f"Only >> BinOp supported at top level, not {type(op).__name__}"
-                )
-            s, bar = s.left, self.parse_barrier_expr(s.right)
-            barriers = [bar] + barriers  # O(n^2) but I expect few barriers
-
         # Parse call, or quit if not
         if isinstance(s, pyast.Call) and isinstance(s.func, pyast.Name):
             fname = s.func.id
         else:
-            if barriers:
-                self.err(s, "Only SyncStmt and Call can take >> trailing barrier exprs")
             return None
 
-        # Parsing special sync statement
-        if fname == "Arrive":
-            sync_stmt = self.parse_SyncStmt_call(s)
-            sync_stmt = sync_stmt.update(barriers=barriers)
-            return sync_stmt
-        elif fname == "Fence" or fname == "Await":
-            sync_stmt = self.parse_SyncStmt_call(s)
-            if barriers:
-                self.err(s, f"{fname} cannot take >> trailing barrier exprs")
-            return sync_stmt
-
         # Parsing ordinary sub-routine
-        elif self.is_fragment:
+        if self.is_fragment:
             # handle stride expression
             if fname == "stride":
                 if (
@@ -1466,50 +1385,7 @@ class Parser:
                     )
 
             args = [self.parse_expr(a) for a in s.args]
-
-            if barriers:
-                if len(barriers) > 1:
-                    self.err(
-                        s.func,
-                        f"{f.name()} cannot have more than 1 trailing barrier expr",
-                    )
-                bar = barriers[0]
-            else:
-                bar = None
-
-            return UAST.Call(f.INTERNAL_proc(), args, bar, self.getsrcinfo(s))
-
-    # ----- With statement parsing for spork gpu (distinct from meta exo)
-    def parse_spork_with(self, s, rstmts):
-        assert isinstance(s, pyast.With)
-        self.push()
-        body = self.parse_stmt_block(s.body)
-        self.pop()
-
-        if len(s.items) != 1:
-            self.err(s, "expected only 1 withitem")
-        context_pyast = s.items[0].context_expr
-        if (
-            self.is_fragment
-            and isinstance(context_pyast, pyast.Name)
-            and context_pyast.id == "_"
-        ):
-            ctx = BaseWithContext()  # """hole"""
-        else:
-            # TODO this doesn't work when self.is_fragment is true.
-            assert not self.is_fragment
-            ctx = self.eval_expr(context_pyast)
-        if isinstance(ctx, BaseWithContext):
-            # XXX With statement disguised as If statement temporarily
-            cond = self.AST.Const(ctx, self.getsrcinfo(s))
-            new_stmt = self.AST.If(cond, body, [], self.getsrcinfo(s))
-            assert is_if_holding_with(new_stmt, self.AST)
-            rstmts.append(new_stmt)
-        else:
-            self.err(
-                s.items[0].context_expr,
-                f"Unsupported context type for with: {type(ctx)}",
-            )
+            return UAST.Call(f.INTERNAL_proc(), args, self.getsrcinfo(s))
 
     def parse_loop_cond(self, cond):
         if isinstance(cond, pyast.Call):
@@ -1541,7 +1417,7 @@ class Parser:
                 self.err(
                     cond,
                     "expected for loop condition to be in the form "
-                    "'par(...,...)' or 'seq(...,...)' or 'cuda_*(...,...)'",
+                    "'par(...,...)' or 'seq(...,...)'",
                 )
         else:
             e_hole = PAST.E_Hole(self.getsrcinfo(cond))
@@ -1679,27 +1555,6 @@ class Parser:
 
         return UAST.Interval(lo, hi, srcinfo)
 
-    def parse_barrier_expr(self, e):
-        # Parse WindowExpr-like expression and translate to BarrierExpr
-        parsed = self.parse_expr(e)
-        if isinstance(parsed, UAST.WindowExpr):
-            nm = parsed.name
-            idx = parsed.idx
-        elif isinstance(parsed, UAST.Read):
-            nm = parsed.name
-            idx = [UAST.Point(pt, pt.srcinfo) for pt in parsed.idx]
-        else:
-            self.err(e, f"expected window-like expression for barrier, not {e}")
-        return UAST.BarrierExpr(nm, idx, parsed.srcinfo)
-
-    def parse_expr_with_size_annotation(self, e):
-        """e @ ann -> (e, ann); e -> (e, None)"""
-        if isinstance(e, pyast.BinOp) and isinstance(e.op, pyast.MatMult):
-            ann = to_size_annotation(self.eval_expr(e.right))
-            return self.parse_expr(e.left), ann
-        else:
-            return self.parse_expr(e), to_size_annotation(None)
-
     # parse expressions, including values, indices, and booleans
     def parse_expr(self, e):
         unquote_eval_result = self.try_eval_unquote(e)
@@ -1821,10 +1676,7 @@ class Parser:
                 return lhs.update(special_window=special_window)
 
             if isinstance(e.op, pyast.MatMult):
-                self.err(
-                    e,
-                    f"Unexpected @ size_annotation; not inside Tensor alloc stmt, or precedence error with *?",
-                )
+                self.err(e, "Unexpected @ in expression")
                 return lhs
 
             rhs = self.parse_expr(e.right)
@@ -1982,62 +1834,3 @@ class Parser:
 
         else:
             self.err(e, "unsupported form of expression")
-
-    # Parse SyncStmt
-    def parse_SyncStmt_call(self, ast_call: pyast.Call):
-        assert isinstance(ast_call.func, pyast.Name)
-        func_id = ast_call.func.id
-
-        def eval_sync_tl(expr):
-            sync_tl = self.eval_expr(expr)
-            if not isinstance(sync_tl, Sync_tl):
-                note = ""
-                if isinstance(sync_tl, Instr_tl):
-                    # cuda_in_order{_instr} -> cuda_in_order
-                    note = f" (maybe {str(sync_tl)[:-6]}?)"
-                self.err(expr, f"Expected sync-tl, not {sync_tl}{note}")
-                return cpu_in_order
-            return sync_tl
-
-        for kw in ast_call.keywords:
-            name, eval_me = kw.arg, kw.value
-            raise ParseError(f"Unknown keyword '{name}' for {func_id}()")
-
-        if func_id == "Fence":
-            if len(ast_call.args) != 2:
-                self.err(ast_call, f"{func_id} expects 2 arguments")
-            sync_type = fence_type(
-                eval_sync_tl(ast_call.args[0]), eval_sync_tl(ast_call.args[1])
-            )
-            barriers = []
-
-        elif func_id == "Arrive":
-            n_args = len(ast_call.args)
-            if n_args == 1:
-                N = 1
-            elif n_args == 2:
-                N = self.eval_expr(ast_call.args[1])
-                if N != 1:
-                    raise ValueError("Expect N=1 for Arrive")
-            else:
-                self.err(ast_call, f"{func_id} expects 2 arguments")
-            if not isinstance(N, int):
-                self.err(ast_call, f"{func_id} N={N!r}; expected int")
-            sync_type = arrive_type(eval_sync_tl(ast_call.args[0]), N)
-            barriers = []
-            # Outer >> parser will fill barriers array.
-
-        elif func_id == "Await":
-            if len(ast_call.args) != 3:
-                self.err(ast_call, f"{func_id} expects 3 arguments")
-            N = self.eval_expr(ast_call.args[2])
-            if not isinstance(N, int):
-                self.err(ast_call, f"{func_id} N={N!r}; expected int")
-            sync_type = await_type(eval_sync_tl(ast_call.args[1]), N)
-            barriers = [self.parse_barrier_expr(ast_call.args[0])]
-
-        else:
-            assert 0
-
-        # TODO PAST.SyncStmt
-        return self.AST.SyncStmt(sync_type, barriers, self.getsrcinfo(ast_call))

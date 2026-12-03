@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 import exo
-import exo.spork.camspork.jit as camspork_jit
 from exo.core.LoopIR import set_global_debug_log_path
 
 from contextlib import contextmanager
@@ -84,15 +83,8 @@ def exocc(*args, name="exocc"):
             args.pythonpath = Path.cwd()
 
     with pythonpath(args.pythonpath):
-        # Before loading user's module,
-        #   * Configure output directory for all debug logs
-        #   * Prepare temporary directory for camspork.
-        #     We compile with 1 thread since exocc may itself be parallelized
-        #     across cores by the user's build command.
+        # Before loading user's module, configure output directory for all debug logs
         set_global_debug_log_path(outdir)
-        if camspork_jit.pytest_compiler_count:  # Hack, skip this in pytest
-            camspork_jit.set_jit_dir(outdir / "jit")
-        camspork_jit.set_single_threaded(True)
         library = [
             proc
             for mod in args.source

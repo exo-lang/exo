@@ -296,19 +296,6 @@ def index_range_analysis(
                 return lhs_range % rhs_range
             else:
                 assert False, "invalid binop in index expression"
-        elif isinstance(expr, LoopIR.ManagedRingBufferIdx):
-            # David Zhao Akeley 2026-07-02 TODO test coverage
-            if expr.ring_depth:
-                assert expr.ring_depth >= 1
-                return IndexRange.create_constant_range(0, expr.ring_depth - 1)
-            else:
-                # c_consumption is non-negative.
-                # So lower bound is unchanged; upper bound is infinite.
-                _range = analyze_range(expr.arg)
-                if not isinstance(_range, IndexRange):
-                    _range = IndexRange.create_int(_range)
-                _range.hi = None
-                return _range
         else:
             assert False, "invalid expr in index expression"
 
@@ -358,7 +345,7 @@ def arg_range_analysis(proc, arg, fast=True):
         return Check_ExprBound(
             proc,
             [proc.body[0]],
-            LoopIR.Read(name=arg.name, idx=[], type=T.plain_size, srcinfo=proc.srcinfo),
+            LoopIR.Read(name=arg.name, idx=[], type=T.size, srcinfo=proc.srcinfo),
             ">=",
             value,
             exception=False,
@@ -368,7 +355,7 @@ def arg_range_analysis(proc, arg, fast=True):
         return Check_ExprBound(
             proc,
             [proc.body[0]],
-            LoopIR.Read(name=arg.name, idx=[], type=T.plain_size, srcinfo=proc.srcinfo),
+            LoopIR.Read(name=arg.name, idx=[], type=T.size, srcinfo=proc.srcinfo),
             "<=",
             value,
             exception=False,

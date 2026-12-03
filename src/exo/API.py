@@ -12,7 +12,6 @@ from .API_types import ProcedureBase, ExoType
 from .core import LoopIR as LoopIR
 from .core.cir import CIR_Wrapper
 from .core.instr_class import (
-    AtomicityInfo,
     AccessInfo,
     InstrInfo,
     ProcCallGen,
@@ -23,7 +22,6 @@ from .core.instr_class import (
     InstrWindowArg,
     InstrNonWindowArg,
 )
-from .core.size_annotation import ring_buffer_by
 from .backend.LoopIR_compiler import (
     run_compile,
     compile_to_strings,
@@ -219,7 +217,7 @@ def ext_compile_procs_to_strings(
     """Compile procs to separate code files, with filenames {stem}.{ext}
 
     The returned dictionary maps file extensions (without .) to file text
-    e.g. {"h": header_contents, "c": c_code, "cu": cuda_code}
+    e.g. {"h": header_contents, "c": c_code}
     """
     assert isinstance(proc_list, list)
     assert all(isinstance(p, Procedure) for p in proc_list)
@@ -286,7 +284,6 @@ class Procedure(ProcedureBase, ProcCallGen):
         self._loopir_proc = proc
         self._provenance_eq_Procedure = _provenance_eq_Procedure
         self._forward = _forward
-        self._hack_no_smem_free_check = False  # TODO remove
 
     def forward(self, cur: C.Cursor):
         p = self
@@ -466,44 +463,6 @@ class Procedure(ProcedureBase, ProcCallGen):
         return IC.Cursor.create(self._loopir_proc)
 
     # ------------------------------- #
-    #     sync check
-    # ------------------------------- #
-    def sync_check(self, *, _sync_check_trace=None, **kwargs):
-        """Perform sync check for a given concrete problem size.
-
-        All size/index argument values must be given as int keyword arguments.
-        This proc will be checked for the problem size given.
-
-        _sync_check_trace: testing only; sync_check_trace.SyncCheckTraceRequest.
-        """
-
-        # Enforce for Exo pytest only that sync_check cannot be used without
-        # a compiler test fixture, since this fixture inits the JIT dir.
-        import exo.spork.camspork.jit as camspork_jit
-
-        assert camspork_jit.pytest_compiler_count >= 1, "Missing compiler fixture"
-
-        # We don't import sync_check until now because this module requires
-        # C++ compilation, and we don't want this hard dependency unless needed.
-        from exo.spork import sync_check
-        from exo.backend import LoopIR_compiler
-
-        # Actual checking
-        debug_log = LoopIR.get_global_debug_log()
-        try:
-            backend = LoopIR_compiler.run_backend_checks(self._loopir_proc, debug_log)
-            # Should we check assertions?
-            sync_check.top_level_check(
-                backend,
-                kwargs,
-                no_smem_free_check=self._hack_no_smem_free_check,
-                trace_request=_sync_check_trace,
-            )
-        except Exception as e:
-            debug_log.enable_notify_user()
-            raise
-
-    # ------------------------------- #
     #     ProcCallGen -- internal
     # ------------------------------- #
     def ProcCallGen_behavior(self) -> LoopIR.LoopIR.proc:
@@ -514,4 +473,4 @@ class Procedure(ProcedureBase, ProcCallGen):
         args: List[LoopIR.LoopIR.expr],
         srcinfo,
     ) -> LoopIR.LoopIR.Call:
-        return LoopIR.LoopIR.Call(self._loopir_proc, args, None, srcinfo)
+        return LoopIR.LoopIR.Call(self._loopir_proc, args, srcinfo)

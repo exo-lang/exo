@@ -41,7 +41,7 @@ keyword arguments, yielding a concrete instr Procedure object.
             # * self.access_info[<param_name>: str].scalar_info
             # * args.<param_name>.get_scalar_info()
             #
-            self.instr_tl = ...
+            self.instr_format = ...
 
         # Each control_tparam name must match a parameter of behavior()
         # Each extra_tparam name must NOT match a parameter of behavior()
@@ -84,9 +84,9 @@ contains both positional and keyword parameters.
 The positional parameters are the runtime parameters,
 and the keyword parameters are the template parameters, e.g.
 
-    Sm90_mma_async(
-        D_rmem[...], A_rmem[...], B_rmem[...],  # Runtime parameters
-        M=64, N=256,  # Control value template parameters
+    mma(
+        D[...], A[...], B[...],  # Runtime parameters
+        M=16, N=8,  # Control value template parameters
         A=f16, B=f16, C=f32,  # Precision template parameters
     )
 
@@ -100,7 +100,7 @@ from typing import Callable, Optional, Dict, List, Tuple, Type, Set
 from .prelude import Sym, SrcInfo, ScalarInfo
 
 from .cir import CIR_Wrapper
-from .instr_info import AtomicityInfo, AccessInfo, InstrInfo
+from .instr_info import AccessInfo, InstrInfo
 from .LoopIR import (
     LoopIR,
     SubstArgs,
@@ -108,15 +108,8 @@ from .LoopIR import (
     Identifier,
     get_writes_of_stmts,
 )
-from .memory import MemWin, DRAM, BarrierMechanism
+from .memory import MemWin, DRAM
 from ..frontend.pyparser import get_ast_from_python, Parser
-from ..spork import timelines
-from ..spork.coll_algebra import standalone_thread, CollUnit
-from ..spork.timelines import (
-    Instr_tl,
-    Qual_tl,
-    cpu_in_order_instr,
-)
 from .c_window import WindowFeatures, UtilInjector, WindowIndexerResult
 
 
@@ -214,13 +207,7 @@ def prefill_instr_info(info: InstrInfo, proc: LoopIR.proc):
     info.instr_format = None
     info.c_utils = []
     info.c_includes = []
-    info.cu_utils = []
-    info.cu_includes = []
-    info.coll_unit = standalone_thread
-    info.instr_tl = cpu_in_order_instr
     info.access_info = proc_default_access_info(proc, write_syms)
-    info.barrier_mechanism = None
-    info.barrier_coll_units = ()
     info._tparam_dict = {}
     info._formatted_tparam_kwargs = ""
 
@@ -519,14 +506,6 @@ class InstrTemplate(InstrTemplateBase):
             assert all(isinstance(line, str) for line in info.instr_format), clsname
         assert all(isinstance(s, str) for s in info.c_utils), clsname
         assert all(isinstance(s, str) for s in info.c_includes), clsname
-        assert all(isinstance(s, str) for s in info.cu_utils), clsname
-        assert all(isinstance(s, str) for s in info.cu_includes), clsname
-        assert isinstance(info.coll_unit, CollUnit), clsname
-        assert info.barrier_mechanism is None or issubclass(info.barrier_mechanism, BarrierMechanism), clsname
-        assert all(isinstance(unit, CollUnit) for unit in info.barrier_coll_units), clsname
-
-        instr_tl = info.instr_tl.as_instr_tl()
-        info.instr_tl = instr_tl
         access_info = info.access_info
         # fmt: on
 
@@ -543,29 +522,6 @@ class InstrTemplate(InstrTemplateBase):
             else:
                 mem = arg_info.mem
             assert issubclass(mem, MemWin)
-
-            if arg_info.atomicity is not None:
-                atomicity = arg_info.atomicity
-                # fmt: off
-                assert isinstance(atomicity, AtomicityInfo), f"{clsname}, {nm}"
-                assert all(isinstance(q, Qual_tl) for q in atomicity.qual_tl_list), f"{clsname}, {nm}"
-                assert all(q.is_atomic() for q in atomicity.qual_tl_list), f"{clsname}, {nm}"
-                # fmt: on
-
-            # Distributed memory configuration checks
-            # fmt: off
-            for i, unit in enumerate(arg_info.distributed_coll_units):
-                extent = arg.type.hi[i]
-                extent_is_template_param = (
-                    isinstance(extent, LoopIR.Read) and str(extent.name) in tparam_dict
-                )
-                assert isinstance(unit, CollUnit), clsname
-                assert isinstance(arg.type, LoopIR.Tensor), clsname
-                assert i < len(arg.type.hi), clsname
-                assert isinstance(extent, LoopIR.Const) or extent_is_template_param
-                assert (instr_tl != cpu_in_order_instr
-                    ), f"{clsname} can't have CPU distributed memory"
-            # fmt: on
 
         info._tparam_dict = tparam_dict
         info._formatted_tparam_kwargs = self._format_tparam_kwargs(
@@ -648,7 +604,7 @@ class InstrTemplate(InstrTemplateBase):
         api_proc = self(**tparam_dict)
         call_proc = api_proc.ProcCallGen_behavior()
         assert len(call_proc.args) == len(call_args)
-        return LoopIR.Call(call_proc, call_args, None, srcinfo)
+        return LoopIR.Call(call_proc, call_args, srcinfo)
 
 
 # Note, we don't use functools.partial because the LoopIR
@@ -866,10 +822,7 @@ class InstrArgs:
     _compiler: object
 
     def __getattr__(self, attr):
-        if attr.startswith("exo_"):
-            assert (
-                attr == "exo_barrier" or attr == "exo_clusterDim"
-            ), "exo_ prefix not allowed for arg name"
+        assert not attr.startswith("exo_"), "exo_ prefix not allowed for arg name"
         assert not attr.startswith("_exo_"), "_exo_ prefix not allowed for arg name"
         return self._exo_args_dict[attr]
 

@@ -20,9 +20,7 @@ class WindowAnalysis(LoopIR_Rewrite):
                     LoopIR.Interval(LoopIR.Const(0, T.int, N.srcinfo), N, N.srcinfo)
                     for N in shape
                 ]
-                as_tens = T.Tensor(
-                    shape, True, a.type.basetype(), a.type.get_ring_guarded_by()
-                )
+                as_tens = T.Tensor(shape, True, a.type.basetype())
                 win_typ = T.Window(a.type, as_tens, a.name, idx)
                 return LoopIR.WindowExpr(a.name, idx, win_typ, a.srcinfo)
 
@@ -40,7 +38,7 @@ class WindowAnalysis(LoopIR_Rewrite):
 
             args = [promote_arg(a, sa) for a, sa in zip(args, s.f.args)]
 
-            return [LoopIR.Call(s.f, args, s.trailing_barrier_expr, s.srcinfo)]
+            return [LoopIR.Call(s.f, args, s.srcinfo)]
 
         return super().map_s(s)
 

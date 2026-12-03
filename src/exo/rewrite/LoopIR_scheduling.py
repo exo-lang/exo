@@ -4,7 +4,6 @@ from typing import List, Tuple, Optional, Type
 
 from ..core.LoopIR import (
     LoopIR,
-    LoopIR_Fence,
     LoopIR_Rewrite,
     Alpha_Rename,
     LoopIR_Do,
@@ -41,13 +40,9 @@ from ..core.proc_eqv import get_strictest_eqv_proc
 import exo.core.internal_cursors as ic
 import exo.API as api
 from ..frontend.pattern_match import match_pattern
-from ..core.memory import DRAM, SpecialWindow, AllocableMemWin, BarrierMechanism
-from ..core.size_annotation import ring_buffer_by
+from ..core.memory import DRAM, SpecialWindow, AllocableMemWin
 from ..frontend.typecheck import check_call_types
-from ..spork.sync_types import arrive_type, await_type
 from ..core.loop_modes import LoopMode, seq, par
-from ..spork.base_with_context import is_if_holding_with, BaseWithContext
-from ..spork.timelines import Sync_tl
 
 from functools import partial
 
@@ -1492,9 +1487,7 @@ def DoLiftConstant(assign_c, loop_c):
                 raise NotImplementedError(
                     f"unsupported stmt type in loop body: {type(s)}"
                 )
-            elif isinstance(
-                s, (LoopIR.Pass, LoopIR.Alloc, LoopIR.Free, LoopIR.SyncStmt)
-            ):
+            elif isinstance(s, (LoopIR.Pass, LoopIR.Alloc, LoopIR.Free)):
                 pass
             else:
                 raise NotImplementedError(f"unknown stmt type {type(s)}")
@@ -1592,7 +1585,7 @@ def DoExpandDim(alloc_cursor, alloc_dim, indexing):
     if isinstance(old_typ, T.Tensor):
         new_rngs += old_typ.shape()
     basetyp = old_typ.basetype()
-    new_typ = T.Tensor(new_rngs, False, basetyp, old_typ.get_ring_guarded_by())
+    new_typ = T.Tensor(new_rngs, False, basetyp)
     new_alloc = alloc_s.update(type=new_typ)
 
     ir, fwd = alloc_cursor._child_node("type")._replace(new_typ)
@@ -1791,9 +1784,7 @@ def DoDivideDim(alloc_cursor, dim_idx, quotient):
         ]
         + old_shp[dim_idx + 1 :]
     )
-    new_typ = T.Tensor(
-        new_shp, False, old_typ.basetype(), old_typ.get_ring_guarded_by()
-    )
+    new_typ = T.Tensor(new_shp, False, old_typ.basetype())
 
     ir, fwd = alloc_cursor._child_node("type")._replace(new_typ)
 
@@ -1854,7 +1845,7 @@ def DoMultiplyDim(alloc_cursor, hi_idx, lo_idx):
     prod = LoopIR.BinOp("*", lo_dim, hi_dim, hi_dim.type, hi_dim.srcinfo)
     shp[hi_idx] = prod
     del shp[lo_idx]
-    new_typ = T.Tensor(shp, False, old_typ.basetype(), old_typ.get_ring_guarded_by())
+    new_typ = T.Tensor(shp, False, old_typ.basetype())
 
     ir, fwd = alloc_cursor._child_node("type")._replace(new_typ)
 
@@ -1893,40 +1884,6 @@ def DoMultiplyDim(alloc_cursor, hi_idx, lo_idx):
         ir, fwd = _replace_reads(ir, fwd, c, alloc_s.name, mk_read)
         ir, fwd = _replace_writes(ir, fwd, c, alloc_s.name, mk_write)
 
-    return ir, fwd
-
-
-def DoSetDimSizeAnnotation(alloc_cursor, dim_idx, size_annotation):
-    def update_size_coord(sz):
-        # Not just is_size(): e.g. mult_dim produces int-typed constant extents.
-        assert sz.type.is_indexable()
-        return sz.update(type=LoopIR.Size(size_annotation))
-
-    old_typ = alloc_cursor._node.type
-    # Must craft a new list since it was not deep copied.
-    new_shape = [
-        update_size_coord(c) if i == dim_idx else c
-        for i, c in enumerate(old_typ.shape())
-    ]
-    new_typ = old_typ.update(hi=new_shape)
-
-    ir, fwd = alloc_cursor._child_node("type")._replace(new_typ)
-    return ir, fwd
-
-
-def DoSetRingGuardedBy(modify_cursor, guarded_by_cursor):
-    # ISSUE: should be checking that guarded_by is live/in-scope when
-    # the modify_cursor allocation is happening.
-    if guarded_by_cursor is None:
-        guarded_by_e = None
-    else:
-        guarded_by_node = guarded_by_cursor._node
-        guarded_by_sym = guarded_by_node.name
-        guarded_by_e = LoopIR.BarrierExpr(
-            guarded_by_sym, [], T.barrier, guarded_by_node.srcinfo
-        )
-    new_typ = modify_cursor._node.type.update(ring_guarded_by=guarded_by_e)
-    ir, fwd = modify_cursor._child_node("type")._replace(new_typ)
     return ir, fwd
 
 
@@ -2090,9 +2047,7 @@ class DoLiftAlloc(Cursor_Rewrite):
                 new_typ = new_typ.basetype()
 
             if len(new_rngs) > 0:
-                new_typ = T.Tensor(
-                    new_rngs, False, new_typ, s.type.get_ring_guarded_by()
-                )
+                new_typ = T.Tensor(new_rngs, False, new_typ)
 
             # effect remains null
             self.lifted_stmt = LoopIR.Alloc(s.name, new_typ, s.mem, s.srcinfo)
@@ -2382,7 +2337,6 @@ def DoRemoveLoop(loop, unsafe_disable_check):
 
 def DoUnsafeRemoveIf(stmt_c, recursive):
     s = stmt_c._node
-    is_with = is_if_holding_with(s, LoopIR)
 
     ir, fwd = stmt_c.get_root(), lambda x: x
     if recursive and hasattr(s, "body"):
@@ -2393,7 +2347,7 @@ def DoUnsafeRemoveIf(stmt_c, recursive):
             ir, fwd_child = DoUnsafeRemoveIf(fwd(child), True)
             fwd = _compose(fwd_child, fwd)
 
-    if isinstance(s, LoopIR.If) and not is_with:
+    if isinstance(s, LoopIR.If):
         if s.orelse:
             raise SchedulingError("Cannot remove if with orelse statements")
         ir, fwd_move = fwd(stmt_c).body()._move(fwd(stmt_c).after())
@@ -2401,10 +2355,6 @@ def DoUnsafeRemoveIf(stmt_c, recursive):
         ir, fwd_del = fwd(stmt_c)._delete()
         fwd = _compose(fwd_del, fwd)
     elif not recursive:
-        if is_with:
-            raise SchedulingError(
-                "Cannot remove with statement (expected cursor to if statement)"
-            )
         raise SchedulingError("Expected cursor to if statement")
 
     return ir, fwd
@@ -2800,25 +2750,6 @@ def DoAddLoop(stmt_cursor, var, hi, guard, unsafe_disable_check):
     return ir, fwd
 
 
-def DoWrapWithContext(
-    block_cursor: ic.Block, with_context: BaseWithContext, srcinfo: SrcInfo
-):
-    proc = block_cursor.get_root()
-
-    def wrapper(body):
-        with_stmt = LoopIR.If(
-            LoopIR.Const(with_context, T.with_context, srcinfo),
-            body,
-            [],
-            srcinfo,
-        )
-        assert is_if_holding_with(with_stmt, LoopIR)
-        return with_stmt
-
-    ir, fwd = block_cursor._wrap(wrapper, "body")
-    return ir, fwd
-
-
 def DoAddIf(
     block_cursor: ic.Block,
     cond: LoopIR.expr,
@@ -2845,103 +2776,6 @@ def DoInsertPass(gap):
     srcinfo = gap.parent()._node.srcinfo
     ir, fwd = gap._insert([LoopIR.Pass(srcinfo=srcinfo)])
     return ir, fwd
-
-
-def DoInsertFence(gap, L1, L2):
-    srcinfo = gap.parent()._node.srcinfo
-    ir, fwd = gap._insert([LoopIR_Fence(L1, L2, srcinfo)])
-    return ir, fwd
-
-
-def DoInsertBarrierAlloc(
-    gap,
-    name: str,
-    hi: List[LoopIR.expr],
-    barrier_mechanism: Type[BarrierMechanism],
-    ring_dim_idx: Optional[int],
-    ring_depth: Optional[int],
-):
-    srcinfo = gap.parent()._node.srcinfo
-    if ring_dim_idx is not None:
-        assert 0 <= ring_dim_idx < len(hi)
-        assert ring_depth > 0
-        ann = ring_buffer_by(ring_depth)
-        hi[ring_dim_idx] = hi[ring_dim_idx].update(type=LoopIR.Size(ann))
-    typ = LoopIR.Barrier(None, hi)
-    ir, fwd = gap._insert([LoopIR.Alloc(Sym(name), typ, barrier_mechanism, srcinfo)])
-    return ir, fwd
-
-
-def comp_barrier_exprs(
-    c: ic.Cursor, barrier_expr_tuples: List[Tuple[str, List[Optional[LoopIR.expr]]]]
-) -> List[LoopIR.BarrierExpr]:
-    srcinfo = c._node.srcinfo
-    syms_env = extract_env(c)
-
-    def get_typ_mem(barrier_name):
-        for name, typ, mem in syms_env:
-            if str(name) == barrier_name:
-                return name, typ, mem
-        assert False, f"Must find the symbol {barrier_name} in env"
-
-    E = []
-    for strnm, idxs in barrier_expr_tuples:
-        sym, typ, _ = get_typ_mem(strnm)
-        if not isinstance(typ, LoopIR.Barrier):
-            raise SchedulingError(f"{sym}: {typ} is not a barrier")
-        if len(typ.hi) != len(idxs):
-            raise SchedulingError(
-                f"{sym}: indexed with {len(idxs)} indices, expected {len(typ.hi)}"
-            )
-        comp_idx = []
-        for dim_idx, idx_e in enumerate(idxs):
-            if idx_e is None:
-                # Translate None (:) into 0:hi
-                _0 = LoopIR.Const(0, T.index, srcinfo)
-                _hi = typ.hi[dim_idx]
-                comp_idx.append(LoopIR.Interval(_0, _hi, srcinfo))
-            else:
-                assert isinstance(idx_e, LoopIR.expr)
-                comp_idx.append(LoopIR.Point(idx_e, srcinfo))
-        E.append(LoopIR.BarrierExpr(sym, comp_idx, T.barrier, srcinfo))
-    return E
-
-
-def DoInsertArrive(
-    gap,
-    first_sync_tl: Sync_tl,
-    barrier_expr_tuples: List[Tuple[str, List[Optional[LoopIR.expr]]]],
-):
-    srcinfo = gap.anchor()._node.srcinfo
-    sync_type = arrive_type(first_sync_tl, 1)
-    barriers = comp_barrier_exprs(gap.anchor(), barrier_expr_tuples)
-    ir, fwd = gap._insert([LoopIR.SyncStmt(sync_type, barriers, srcinfo)])
-    return ir, fwd
-
-
-def DoInsertAwait(
-    gap,
-    barrier_expr_tuple: Tuple[str, List[Optional[LoopIR.expr]]],
-    second_sync_tl: Sync_tl,
-    N: int,
-):
-    srcinfo = gap.anchor()._node.srcinfo
-    sync_type = await_type(second_sync_tl, N)
-    barriers = comp_barrier_exprs(gap.anchor(), (barrier_expr_tuple,))
-    ir, fwd = gap._insert([LoopIR.SyncStmt(sync_type, barriers, srcinfo)])
-    return ir, fwd
-
-
-def DoSetTrailingBarrierExpr(
-    call_cursor: ic.Node,
-    barrier_expr_tuple: Optional[Tuple[str, List[Optional[LoopIR.expr]]]],
-):
-    old_s = call_cursor._node
-    bar_e = None
-    if barrier_expr_tuple is not None:
-        barriers = comp_barrier_exprs(call_cursor, (barrier_expr_tuple,))
-        bar_e = barriers[0]
-    return call_cursor._child_node("trailing_barrier_expr")._replace(bar_e)
 
 
 def DoInsertNoopCall(gap, proc, args):
@@ -2976,12 +2810,12 @@ def DoInsertNoopCall(gap, proc, args):
             else:
                 idxs.append(LoopIR.Point(w_e, srcinfo))
 
-        as_tensor = T.Tensor(win_shape, True, typ.basetype(), typ.get_ring_guarded_by())
+        as_tensor = T.Tensor(win_shape, True, typ.basetype())
         w_typ = T.Window(typ, as_tensor, name, idxs)
         return LoopIR.WindowExpr(name, idxs, w_typ, srcinfo)
 
     args = [process_slice(arg) for arg in args]
-    call_stmt = LoopIR.Call(proc, args, None, srcinfo)
+    call_stmt = LoopIR.Call(proc, args, srcinfo)
     ir, fwd = gap._insert([call_stmt])
 
     def err_handler(_, msg):
@@ -3079,7 +2913,7 @@ def DoExtractSubproc(block, subproc_name, include_asserts):
             subproc_preds = []
 
         subproc_ir = LoopIR.proc(subproc_name, fnargs, subproc_preds, body, None, info)
-        call = LoopIR.Call(subproc_ir, args, None, info)
+        call = LoopIR.Call(subproc_ir, args, info)
         return subproc_ir, call
 
     subproc_ir, call = make_closure()
@@ -3412,10 +3246,7 @@ class _DoNormalize(Cursor_Rewrite):
 
     def map_e(self, e):
         if e.type.is_indexable():
-            e_new = self.index_start(e)
-            if ann := e.get_size_annotation():
-                e_new = e_new.update(type=LoopIR.Size(ann))
-            return e_new
+            return self.index_start(e)
 
         return super().map_e(e)
 
@@ -3486,7 +3317,7 @@ class _DoNormalize(Cursor_Rewrite):
             if new_type:
                 self.ir, fwd_repl = self.fwd(sc)._child_node("type")._replace(new_type)
                 self.fwd = _compose(fwd_repl, self.fwd)
-        elif isinstance(s, (LoopIR.Pass, LoopIR.SyncStmt)):
+        elif isinstance(s, LoopIR.Pass):
             pass
         else:
             raise NotImplementedError(f"bad case {type(s)}")
@@ -3654,12 +3485,6 @@ class DoSimplify(Cursor_Rewrite):
         return LoopIR.BinOp(e.op, lhs, rhs, e.type, e.srcinfo)
 
     def map_e(self, e):
-        e_new = self.map_e_impl(e)
-        if e_new is not None and (ann := e.get_size_annotation()):
-            e_new = e_new.update(type=LoopIR.Size(ann))
-        return e_new
-
-    def map_e_impl(self, e):
         # If we get a match, then replace it with the known constant right away.
         # No need to run further simplify steps on this node.
         if const := self.is_known_constant(e):
@@ -3713,11 +3538,7 @@ class DoSimplify(Cursor_Rewrite):
 
     def map_s(self, sc):
         s = sc._node
-        if is_if_holding_with(s, LoopIR):  # must be before .If case
-            # Simplify the body
-            self.map_stmts(sc.body())
-
-        elif isinstance(s, LoopIR.If):
+        if isinstance(s, LoopIR.If):
             cond = self.map_e(s.cond)
             safe_cond = cond or s.cond
 
@@ -3810,7 +3631,7 @@ class DoSimplify(Cursor_Rewrite):
             if new_type:
                 self.ir, fwd_repl = self.fwd(sc)._child_node("type")._replace(new_type)
                 self.fwd = _compose(fwd_repl, self.fwd)
-        elif isinstance(s, (LoopIR.Pass, LoopIR.SyncStmt)):
+        elif isinstance(s, LoopIR.Pass):
             return None
         else:
             raise NotImplementedError(f"bad case {type(s)}")
@@ -4145,7 +3966,7 @@ def DoStageMem(
     if all(isinstance(w, LoopIR.expr) for w in w_exprs):
         new_typ = buf_typ.basetype()
     else:
-        new_typ = T.Tensor(shape, False, buf_typ.basetype(), None)
+        new_typ = T.Tensor(shape, False, buf_typ.basetype())
 
     def rewrite_idx(idx):
         assert len(idx) == len(w_exprs)
@@ -4471,7 +4292,7 @@ def DoUnrollBuffer(alloc_cursor, dim):
     new_shape = alloc_stmt.type.shape().copy()
     del new_shape[dim]
     if len(new_shape):
-        new_type = LoopIR.Tensor(new_shape, False, alloc_stmt.type.basetype(), None)
+        new_type = LoopIR.Tensor(new_shape, False, alloc_stmt.type.basetype())
     else:
         new_type = alloc_stmt.type.basetype()
 
@@ -4500,11 +4321,6 @@ __all__ = [
     "DoSimplify",
     "DoSetTypAndMem",
     "DoInsertPass",
-    "DoInsertFence",
-    "DoInsertBarrierAlloc",
-    "DoInsertArrive",
-    "DoInsertAwait",
-    "DoSetTrailingBarrierExpr",
     "DoReorderStmt",
     "DoCommuteExpr",
     "DoLeftReassociateExpr",
@@ -4512,7 +4328,6 @@ __all__ = [
     "DoDivideLoop",
     "DoUnroll",
     "DoAddLoop",
-    "DoWrapWithContext",
     "DoAddIf",
     "DoCutLoop",
     "DoJoinLoops",
@@ -4541,8 +4356,6 @@ __all__ = [
     "DoResizeDim",
     "DoMultiplyDim",
     "DoRearrangeDim",
-    "DoSetDimSizeAnnotation",
-    "DoSetRingGuardedBy",
     "DoInline",
     "DoCallSwap",
     "DoBindConfig",

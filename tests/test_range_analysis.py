@@ -361,7 +361,7 @@ def test_index_range_env():
     node = loop._impl._node
 
     N_read = LoopIR.Read(
-        foo._loopir_proc.args[0].name, [], T.plain_size, foo._loopir_proc.srcinfo
+        foo._loopir_proc.args[0].name, [], T.size, foo._loopir_proc.srcinfo
     )
 
     def run_N_asserts():
@@ -431,7 +431,7 @@ def test_index_range_env():
     node = loop._impl._node
     env.add_loop_iter(node.iter, node.lo, node.hi)
     N_read = LoopIR.Read(
-        foo._loopir_proc.args[0].name, [], T.plain_size, foo._loopir_proc.srcinfo
+        foo._loopir_proc.args[0].name, [], T.size, foo._loopir_proc.srcinfo
     )
     j_read = LoopIR.Read(node.iter, [], T.index, foo._loopir_proc.srcinfo)
     assert env.check_expr_bounds(

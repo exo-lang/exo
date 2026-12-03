@@ -21,8 +21,6 @@ from .core.LoopIR_pprint import _print_cursor
 from .rewrite.LoopIR_scheduling import SchedulingError
 
 from .core.loop_modes import LoopMode
-from .spork.timelines import Instr_tl, Sync_tl
-from .spork.sync_types import SyncType
 
 # --------------------------------------------------------------------------- #
 # --------------------------------------------------------------------------- #
@@ -211,7 +209,7 @@ class ArgCursor(Cursor):
         return self._impl._node.name.name()
 
     def _sym(self) -> Sym:
-        """Internal (e.g. camspork trace tests): the argument's Sym, which
+        """Internal: the argument's Sym, which
         distinguishes variables whose name() is the same."""
         assert isinstance(self._impl, C.Node)
         assert isinstance(self._impl._node, LoopIR.fnarg)
@@ -432,12 +430,6 @@ class ExprCursor(ExprCursorPrototype):
         assert isinstance(self._impl._node, LoopIR.expr)
         return loopir_type_to_exotype(self._impl._node.type.basetype())
 
-    def size_annotation(self):
-        assert isinstance(self._impl, C.Node)
-        e = self._impl._node
-        assert isinstance(e, LoopIR.expr)
-        return e.type.get_size_annotation()
-
 
 class ExprListCursor(ListCursorPrototype):
     """
@@ -534,32 +526,6 @@ class PassCursor(StmtCursor):
     Cursor pointing to a no-op statement:
         `pass`
     """
-
-
-class SyncCursor(StmtCursor):
-    """
-    Cursor pointing to a synchronization statement
-    """
-
-    def sync_type(self) -> SyncType:
-        assert isinstance(self._impl, C.Node)
-        assert isinstance(self._impl._node, LoopIR.SyncStmt)
-        return self._impl._node.sync_type
-
-    def first_sync_tl(self) -> Sync_tl:
-        return self.sync_type().first_sync_tl
-
-    def second_sync_tl(self) -> Sync_tl:
-        return self.sync_type().second_sync_tl
-
-    def name(self):
-        assert isinstance(self._impl, C.Node)
-        assert isinstance(self._impl._node, LoopIR.SyncStmt)
-        e = self._impl._node.home_barrier_expr()
-        return e.name.name()
-
-    def idx(self):
-        return ExprListCursor(self._impl._child_block("idx"), self._proc)
 
 
 class IfCursor(StmtCursor):
@@ -670,7 +636,7 @@ class AllocCursor(StmtCursor):
         return self._impl._node.name.name()
 
     def _sym(self) -> Sym:
-        """Internal (e.g. camspork trace tests): the allocated variable's Sym, which
+        """Internal: the allocated variable's Sym, which
         distinguishes variables whose name() is the same (e.g. after unrolling)."""
         assert isinstance(self._impl, C.Node)
         assert isinstance(self._impl._node, LoopIR.Alloc)
@@ -695,7 +661,7 @@ class AllocCursor(StmtCursor):
     def shape(self) -> ExprListCursor:
         assert isinstance(self._impl, C.Node)
         assert isinstance(self._impl._node, LoopIR.Alloc)
-        assert isinstance(self._impl._node.type, (LoopIR.Tensor, LoopIR.Barrier))
+        assert isinstance(self._impl._node.type, LoopIR.Tensor)
 
         return ExprListCursor(
             self._impl._child_node("type")._child_block("hi"), self._proc
@@ -706,15 +672,6 @@ class AllocCursor(StmtCursor):
         assert isinstance(self._impl._node, LoopIR.Alloc)
 
         return loopir_type_to_exotype(self._impl._node.type.basetype())
-
-    def ring_guarded_by(self) -> Optional[str]:
-        node = self._impl._node
-        assert isinstance(self._impl._node, LoopIR.Alloc)
-        e = node.type.get_ring_guarded_by()
-        if e is None:
-            return None
-        assert isinstance(e, LoopIR.BarrierExpr)
-        return e.name.name()
 
 
 class CallCursor(StmtCursor):
@@ -993,8 +950,6 @@ def lift_cursor(impl, proc):
             return AssignConfigCursor(impl, proc)
         elif isinstance(n, LoopIR.Pass):
             return PassCursor(impl, proc)
-        elif isinstance(n, LoopIR.SyncStmt):
-            return SyncCursor(impl, proc)
         elif isinstance(n, LoopIR.If):
             return IfCursor(impl, proc)
         elif isinstance(n, LoopIR.For):
@@ -1083,7 +1038,6 @@ __all__ = [
     "ReduceCursor",
     "AssignConfigCursor",
     "PassCursor",
-    "SyncCursor",
     "IfCursor",
     "ForCursor",
     "AllocCursor",
