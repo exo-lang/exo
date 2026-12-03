@@ -4,9 +4,6 @@
 
 from .core.LoopIR import (
     ScalarInfo,
-    e4m3,
-    e5m2,
-    e8m0,
     bf16,
     f16,
     f32,

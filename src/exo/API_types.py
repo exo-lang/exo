@@ -10,11 +10,6 @@ class ProcedureBase:
 
 
 class ExoType(Enum):
-    # CUDA 8-bit float types E{exponent bits}M{mantissa bits}
-    E4M3 = auto()
-    E5M2 = auto()
-    E8M0 = auto()
-
     # 16-bit float types
     # David Zhao Akeley 2026-03-17: F16 is _Float16 in C, __half in CUDA
     # BF16 is not supported in C but could be in the future (e.g. AVX512 BF16)
