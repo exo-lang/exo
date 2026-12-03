@@ -31,7 +31,10 @@ Save the whole log to a file plus a junit report, then read the report:
 ```bash
 python3 -m pytest -q -rfE tests/ --junitxml=$OUT/junit.xml > $OUT/pytest_full.log 2>&1
 ```
-* Don't pipe pytest into `tail`/`head`: it hides pytest's exit code.
+* Don't pipe pytest into `tail`/`head`. Failing compiles make the debug log print "Debug output:" lines at exit,
+  which can bury pytest's summary line, so the run has to be repeated.
+  (The CUDA tests on the Exo-GPU branches printed lots of these; the risk is latent here.)
+  Piping into `tail` also hides pytest's exit code.
 * `pytest-xdist` is not installed, so don't use `-n`.
 * Use `--update-golden` to regenerate goldens, then review the golden diff.
 
