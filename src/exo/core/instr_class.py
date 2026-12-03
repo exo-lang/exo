@@ -626,7 +626,7 @@ class InstrTemplate(InstrTemplateBase):
             if strnm in control_names:
                 # TODO not sure if Unification will generate stuff like `2 + 0`
                 if not isinstance(a, LoopIR.Const):
-                    InstrTemplateError(
+                    raise InstrTemplateError(
                         f"{clsname}: non-constant control value template parameter {strnm}={a}"
                     )
                 tparam_dict[strnm] = int(a.val)

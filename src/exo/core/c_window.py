@@ -110,7 +110,7 @@ class WindowFeatures:
         """Get the stride of the i-th array dimension in units of packed tensors"""
         strides = self._array_strides_as_packed
         if not strides:
-            raise ValueError(f"{self._memwin_name} does not support explicit strides")
+            raise ValueError(f"{self.get_mem_name()} does not support explicit strides")
         assert len(self._array_offsets) == len(strides), "LoopIR internal error"
         return strides[i]
 
@@ -220,7 +220,7 @@ class WindowFeatures:
         encoder = self._encoder
         if encoder is None:
             raise ValueError(
-                f"{self._memwin_name} does not support WindowEncoder (window struct)"
+                f"{self.get_mem_name()} does not support WindowEncoder (window struct)"
             )
         assert isinstance(encoder, WindowEncoder)
         return encoder
@@ -230,7 +230,7 @@ class WindowFeatures:
         indexer = self._indexer
         if indexer is None:
             raise ValueError(
-                f"{self._memwin_name} does not support WindowIndexer (read/write to index)"
+                f"{self.get_mem_name()} does not support WindowIndexer (read/write to index)"
             )
         assert isinstance(indexer, WindowIndexer)
         return indexer
