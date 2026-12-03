@@ -17,11 +17,6 @@ class AccessInfo:
     const: bool = False
     scalar_info: ScalarInfo = None
 
-    # UNSTABLE: for experiments on figuring out how to model TMA's
-    # zero-pad behavior (reading GMEM) and implied predication (writing GMEM)
-    # when out-of-bounds coordinates are given.
-    allow_out_of_bounds: bool = False
-
 
 @dataclass(init=False, slots=True)
 class InstrInfo:
