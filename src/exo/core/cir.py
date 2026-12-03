@@ -141,8 +141,8 @@ class CIR_Wrapper:
     In reality, there is no literal C expression wrapped.
     Only the LoopIR compiler can actually translate CIR to C code,
     since only it knows the real names of variables (Syms).
-    This is particularly tricky in cases where the same variable
-    has a different C name in CPU code and CUDA code.
+    This was particularly tricky on the Exo-GPU branch, where the same
+    variable could have a different C name in CPU code and CUDA code.
 
     """
 

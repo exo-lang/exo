@@ -93,7 +93,7 @@ class MemGlobalC:
     """Give back MemGlobalC(...) in global_() to require some source code.
 
     The MemGlobalC contains a C identifier `name`, and C code `code`.
-    The code is injected into either the header file, or the C/CUDA
+    The code is injected into either the header file, or the C
     source file, wrapped with a `name`-based header guard.
     The code goes into the header file only if it's required by some
     Memory type that's part of a public proc's interface.

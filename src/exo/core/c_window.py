@@ -35,11 +35,12 @@ class WindowFeatures:
     have to filter out strides corresponding to points, e.g.
     encode(x[a:b, c, x:y]) will use get_*_stride(0) and get_*_stride(2).
 
-    2. Exo-GPU leverages the "Sym to cname" conversion (Compiler.env)
-    to sometimes give different C names to the same Exo variable
-    in C and CUDA code (e.g. foo vs exo_deviceArgs.foo). Thus the use
-    of CIR_Wrapper is required even for "trivial" expressions; this
-    delays to Sym-to-str lookup so we know which name to use.
+    2. The Exo-GPU branch leveraged the "Sym to cname" conversion
+    (Compiler.env) to sometimes give different C names to the same Exo
+    variable in C and CUDA code (e.g. foo vs exo_deviceArgs.foo). Thus the
+    use of CIR_Wrapper was required even for "trivial" expressions; this
+    delays the Sym-to-str lookup so we know which name to use.
+    Without CUDA this rationale no longer applies, but the indirection remains.
 
     """
 
@@ -339,10 +340,10 @@ class WindowEncoder:
 
         Optionally append MemIncludeC and MemGlobalC objects to depends_on
         to have them injected (along with include guards) at some point
-        before this struct's definition in the generated C/CUDA code.
+        before this struct's definition in the generated C code.
 
         NOTE: you are intentionally not given a UtilInjector here.
-        Defer adding C/CUDA utilities until actually generating code
+        Defer adding C utilities until actually generating code
         for encoding a struct, or in WindowIndexer too if needed.
 
         """

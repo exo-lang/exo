@@ -904,8 +904,8 @@ class Compiler:
                     return f"({lhs} / {rhs})"
                 else:
                     # David Zhao Akeley 2026-02-01: This is really broken but
-                    # I preserve it. It doesn't work on the GPU, and there's
-                    # no exo_floor_mod to complement this.
+                    # I preserve it. It didn't work on the GPU (Exo-GPU branch),
+                    # and there's no exo_floor_mod to complement this.
                     return self._call_static_helper("exo_floor_div", lhs, rhs)
 
             # Not using e.op since it may have been replaced with >>

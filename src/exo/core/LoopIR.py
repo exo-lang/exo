@@ -65,7 +65,7 @@ module LoopIR {
     stmt = Assign( sym name, type type, expr* idx, expr rhs )
            -- name[*idx] += rhs  ("Reduce" is hard-wired in Exo to mean addition)
          | Reduce( sym name, type type, expr* idx, expr rhs )
-           -- CPU-only stmt for setting up accelerator e.g. vsetvli ; no GPU equivalent
+           -- CPU-only stmt for setting up accelerator e.g. vsetvli ; no GPU equivalent on the Exo-GPU branch
          | WriteConfig( config config, string field, expr rhs )
            -- No-op
          | Pass()
@@ -270,7 +270,6 @@ module UAST {
 #   - used to specify pattern-matches
 # --------------------------------------------------------------------------- #
 
-# TODO Exo-GPU concepts basically don't exist in PAST
 PAST = ADT(
     """
 module PAST {
