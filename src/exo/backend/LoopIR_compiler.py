@@ -59,14 +59,8 @@ from ..spork.base_with_context import (
     is_if_holding_with,
 )
 from ..spork.ext_with_context import ExtWithContext
-from ..spork.loop_modes import (
-    LoopMode,
-    Seq,
-    Par,
-    _CodegenPar,
-    _CodegenNamedWarps,
-    CudaTasks,
-)
+from ..core.loop_modes import LoopMode, Seq, Par
+from ..spork.cuda_loop_modes import _CodegenPar, _CodegenNamedWarps, CudaTasks
 from ..spork.barrier_usage import BarrierUsage, BarrierUsageAnalysis, SyncInfo
 from ..spork import timelines
 from ..spork.cuda_backend import loopir_lower_cuda, h_snippet_for_cuda

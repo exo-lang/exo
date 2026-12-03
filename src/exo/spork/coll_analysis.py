@@ -28,7 +28,7 @@ from .coll_algebra import (
 )
 from .cuda_memory import CudaBasicDeviceVisible, CudaBasicDeviceBarrier
 from .cuda_warp_config import WarpLayoutInfo
-from .loop_modes import CudaThreads, _CodegenPar, _CodegenNamedWarps
+from .cuda_loop_modes import CudaThreads, _CodegenPar, _CodegenNamedWarps
 from .timelines import Qual_tl, Sync_tl
 from .with_cuda_warps import CudaWarps
 

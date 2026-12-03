@@ -20,7 +20,7 @@ from ..core.prelude import *
 from ..core.extern import Extern
 from ..core.memory import MemWin, AllocableMemWin, Memory, SpecialWindow
 from ..spork.base_with_context import BaseWithContext, is_if_holding_with
-from ..spork.loop_modes import LoopMode, loop_mode_dict
+from ..core.loop_modes import LoopMode, loop_mode_dict
 from ..spork.sync_types import SyncType, fence_type, arrive_type, await_type
 from ..spork.timelines import Sync_tl, Instr_tl
 

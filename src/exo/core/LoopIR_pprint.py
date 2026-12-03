@@ -15,7 +15,7 @@ from .LoopIR import T, InstrInfo, ProcDebugRemarks
 from .LoopIR import UAST, LoopIR
 from .internal_cursors import Node, Gap, Block, Cursor, InvalidCursorError, GapType
 from .prelude import *
-from ..spork.loop_modes import format_loop_cond
+from .loop_modes import format_loop_cond
 from ..spork.base_with_context import is_if_holding_with
 from math import isinf
 

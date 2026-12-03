@@ -1,7 +1,7 @@
 from ..core.LoopIR import LoopIR, LoopIR_Rewrite
 
 from ..rewrite.new_eff import Check_ParallelizeLoop
-from ..spork.loop_modes import Par
+from ..core.loop_modes import Par
 
 
 class ParallelAnalysis(LoopIR_Rewrite):

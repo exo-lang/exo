@@ -22,7 +22,7 @@ from .frontend.parse_fragment import parse_fragment
 from .core.prelude import *
 from .core import internal_cursors as ic
 from .spork.base_with_context import BaseWithContext
-from .spork.loop_modes import LoopMode
+from .core.loop_modes import LoopMode
 from .spork.timelines import Sync_tl, Qual_tl, Instr_tl
 
 

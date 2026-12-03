@@ -42,7 +42,7 @@ from .size_annotation import SizeAnnotation, ring_buffer_by
 from ..spork.timelines import Instr_tl, cpu_in_order_instr, Sync_tl
 from ..spork.base_with_context import BaseWithContext
 from ..spork.coll_algebra import CollUnit, standalone_thread
-from ..spork.loop_modes import LoopMode
+from .loop_modes import LoopMode
 from ..spork.sync_types import SyncType, fence_type
 
 

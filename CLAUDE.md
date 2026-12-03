@@ -102,7 +102,10 @@ Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
 **Spork Extensions (Exo 2.0 GPU/threading):**
 - `spork/timelines.py`: Timeline abstraction for GPU execution ordering
 - `spork/sync_types.py`: Synchronization primitives (barriers, arrive, await)
-- `spork/loop_modes.py`: Loop classification (seq, par)
+- `core/loop_modes.py`: `LoopMode` base class machinery, `loop_mode_dict` registry, seq, par.
+  Must not import from `spork`.
+- `spork/cuda_loop_modes.py`: GPU loop modes (cuda_tasks, cuda_threads) and internal `_Codegen*` loop modes.
+  Import only where these are actually needed.
 - `spork/coll_algebra.py`: Collective operation algebra
 
 **User API:**

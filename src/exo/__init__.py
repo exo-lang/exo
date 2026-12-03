@@ -28,6 +28,9 @@ from . import stdlib
 
 from .spork.coll_algebra import standalone_thread
 
+# Registers cuda_tasks, cuda_threads, etc. in loop_mode_dict for the parser
+from .spork import cuda_loop_modes
+
 __version__ = "1.0.0"
 
 __all__ = [

@@ -14,7 +14,7 @@ from exo.core.internal_cursors import (
 from exo.frontend.pattern_match import match_pattern
 from exo.core.prelude import Sym
 from exo.frontend.syntax import size, f32
-from exo.spork import loop_modes
+from exo.core import loop_modes
 
 
 def _find_cursors(ctx, pattern):

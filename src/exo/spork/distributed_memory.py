@@ -19,7 +19,7 @@ from .coll_algebra import (
     CollTilingError,
 )
 from .barrier_usage import BarrierUsage, SyncInfo
-from .loop_modes import _CodegenPar, _CodegenNamedWarps
+from .cuda_loop_modes import _CodegenPar, _CodegenNamedWarps
 from .sync_types import SyncType
 
 

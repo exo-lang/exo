@@ -45,7 +45,7 @@ from ..core.memory import DRAM, SpecialWindow, AllocableMemWin, BarrierMechanism
 from ..core.size_annotation import ring_buffer_by
 from ..frontend.typecheck import check_call_types
 from ..spork.sync_types import arrive_type, await_type
-from ..spork.loop_modes import LoopMode, seq, par
+from ..core.loop_modes import LoopMode, seq, par
 from ..spork.base_with_context import is_if_holding_with, BaseWithContext
 from ..spork.timelines import Sync_tl
 

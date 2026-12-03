@@ -37,8 +37,8 @@ from .coll_algebra import (
 )
 from .coll_analysis import CollAnalysis
 from .distributed_memory import ThreadIter
-from .loop_modes import (
-    Seq,
+from ..core.loop_modes import Seq
+from .cuda_loop_modes import (
     CudaTasks,
     cuda_tasks,
     _CodegenPar,

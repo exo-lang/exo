@@ -56,11 +56,10 @@ from .cuda_memory import (
 from .lowered_barrier import LoweredBarrierType, LoweredBarrier, AddBarrierCtx
 from .cuda_sync_state import SyncStateBuilder
 from .cuda_warp_config import WarpLayoutInfo
-from .loop_modes import (
+from ..core.loop_modes import Seq, seq
+from .cuda_loop_modes import (
     CudaTasks,
     CudaThreads,
-    Seq,
-    seq,
     _CodegenPar,
     _CodegenNamedWarps,
     cuda_tasks,
