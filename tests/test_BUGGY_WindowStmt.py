@@ -5,6 +5,13 @@ Run with EXO_RUN_BUGGY_WINDOWSTMT_TESTS=1 to see them fail.
 Background (David Zhao Akeley + Claude, 2026-10-25)
 ---------------------------------------------------
 
+David Zhao Akeley 2026-12-03: The bug discovery, and the below discussion,
+are both due to the TMA feature of the Exo-GPU branch.
+For CPU-only Exo, I would actually suggest eliminating WindowStmt entirely.
+But I did not implement this, to avoid overstepping my bounds.
+The below discussion was left as-is from Exo-GPU.
+---------------------------------------------------
+
 Each test asserts the *correct* behavior, so each test currently fails.
 They are skipped so the bugs are documented in the open without leaving
 red tests that future agents feel obligated to fix (or get stuck on).
