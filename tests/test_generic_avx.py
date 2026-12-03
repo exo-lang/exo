@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from exo import proc, compile_procs_to_strings, DRAM
+from exo.core.instr_class import InstrTemplateError
 from exo.core.memory import MemGenError
 from exo.frontend.pyparser import ParseError
 from exo.platforms.generic_avx import *
@@ -446,6 +447,26 @@ def test_replace_wrong_direction():
     p = replace(p, p.find_loop("i"), avx_storeu)
     with pytest.raises(TypeError, match=r"expected `dst` argument in DRAM"):
         compile_procs_to_strings([p], "test.h")
+
+
+def test_replace_nonconstant_N():
+    # INTENTIONALLY RED (2026-12-03) until ProcCallGen_make_call raises the
+    # InstrTemplateError it constructs; currently int(a.val) fails with
+    # AttributeError on the deduced non-constant N.
+    @proc
+    def foo(
+        n: size,
+        a: f32[n] @ AVXReg(512),
+        b: f32[n] @ AVXReg(512),
+        c: f32[n] @ AVXReg(512),
+    ):
+        for i in seq(0, n):
+            c[i] = a[i] + b[i]
+
+    with pytest.raises(
+        InstrTemplateError, match=r"non-constant control value template parameter N"
+    ):
+        replace(foo, foo.find_loop("i"), avx_add, quiet=True)
 
 
 # --------------------------------------------------------------------------- #
