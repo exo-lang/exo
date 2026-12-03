@@ -72,9 +72,11 @@ Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
    `@extclass(LoopIR.typename) def fname...` injects a member function `fname` into the `LoopIR.typename` class.
    NOTE: ADT nodes (and loop modes) support a `node.update(foo=bar)` member function.
    This returns a **copy** of `node` modified so its `foo` attribute has value `bar`.
-- `core/memory.py`: Memory abstraction framework (DRAM, GPU memory types, registers)
+- `core/memory.py`: Memory abstraction framework (`MemWin`, `Memory`, `SpecialWindow`, `BarrierMechanism`, DRAM, `memwin_template`)
 - `core/instr_class.py`: Instruction template framework with `@instr` decorator
 - `core/configs.py`: Configuration objects for parameterizing generated code
+- `core/loop_modes.py`: `LoopMode` base class machinery, `loop_mode_dict` registry, seq, par.
+  Must not import from `spork`.
 
 **Frontend:**
 - `frontend/pyparser.py`: Converts Python `@proc` functions to UAST
@@ -97,13 +99,12 @@ Python Source (@proc) → Parser (pyparser) → UAST → Type Checker → LoopIR
 - `platforms/neon.py`: ARM NEON SIMD
 - `platforms/rvv.py`: RISC-V Vector Extension
 - `platforms/gemmini.py`: Gemmini accelerator
-- `platforms/Sm80.py`, `platforms/Sm90.py`: GPU-specific (A100, H100)
+- `platforms/Sm80.py`, `platforms/Sm90/`, `platforms/Sm100.py`: GPU-specific (A100, H100, Blackwell)
 
 **Spork Extensions (Exo 2.0 GPU/threading):**
 - `spork/timelines.py`: Timeline abstraction for GPU execution ordering
 - `spork/sync_types.py`: Synchronization primitives (barriers, arrive, await)
-- `core/loop_modes.py`: `LoopMode` base class machinery, `loop_mode_dict` registry, seq, par.
-  Must not import from `spork`.
+- `spork/cuda_memory.py`: CUDA memory and barrier types (`CudaGmemLinear`, `CudaSmemLinear`, `CudaRmem`, `CudaMbarrier`, ...)
 - `spork/cuda_loop_modes.py`: GPU loop modes (cuda_tasks, cuda_threads) and internal `_Codegen*` loop modes.
   Import only where these are actually needed.
 - `spork/coll_algebra.py`: Collective operation algebra
@@ -136,27 +137,30 @@ Future maintainers may change this rule.
 
 ### Key Patterns
 
-**Writing a Procedure:**
+**Writing a Procedure** (must be in a source file; the parser reads the function's source):
 ```python
+from __future__ import annotations
 from exo import *
+from exo.stdlib.scheduling import *
 
 @proc
 def my_kernel(n: size, A: f32[n], B: f32[n]):
+    assert n % 8 == 0
     for i in seq(0, n):
         B[i] = A[i] * 2.0
 ```
 
-**Scheduling:**
+**Scheduling:** scheduling operations are free functions that return a new `Procedure`.
 ```python
 p = my_kernel
-p = p.split('i', 8, ['io', 'ii'], perfect=True)
-p = p.reorder('ii', 'io')
+p = divide_loop(p, "i", 8, ["io", "ii"], perfect=True)
+p = reorder_loops(p, "io ii")  # now ii is the outer loop
 ```
 
 **Cursor Navigation:**
 ```python
-cursor = p.find('for io in _:_')
-p = p.parallelize(cursor)
+cursor = p.find_loop("ii")  # or p.find("for ii in _: _")
+p = parallelize_loop(p, cursor)
 ```
 
 ### Distributed Memory Concepts
