@@ -1261,23 +1261,15 @@ class Compiler:
             )
 
             loop_mode = s.loop_mode
-            emit_loop = True
-
-            if isinstance(s.loop_mode, Par):
+            if isinstance(loop_mode, Par):
                 self.add_line(f"#pragma omp parallel for")
-            elif isinstance(s.loop_mode, Seq):
-                unroll = s.loop_mode.pragma_unroll
-                if unroll is not None:
-                    unroll_str = f" {unroll}" if unroll > 0 else ""
-                    self.add_line(f"#pragma unroll{unroll_str}")
-            else:
+            elif not isinstance(loop_mode, Seq):
                 raise TypeError(
                     f"{s.srcinfo}: unexpected loop mode {loop_mode.loop_mode_name()} in {s.iter} loop"
                 )
 
-            if emit_loop:
-                ctype = T.index.ctype()
-                self.add_line(f"for ({ctype} {itr} = {lo}; {itr} < {hi}; {itr}++) {{")
+            ctype = T.index.ctype()
+            self.add_line(f"for ({ctype} {itr} = {lo}; {itr} < {hi}; {itr}++) {{")
 
             self.push(only="tab")
             self.comp_stmts(s.body)

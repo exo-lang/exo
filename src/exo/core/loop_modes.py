@@ -1,5 +1,4 @@
 from dataclasses import dataclass, replace as dataclass_replace
-from typing import Optional
 
 
 loop_mode_dict = {}
@@ -51,10 +50,7 @@ def loop_mode_class(_loop_mode_name, _is_par):
 
 @loop_mode_class("seq", False)
 class Seq:
-    pragma_unroll: Optional[int] = None
-
-    def __post_init__(self, pragma_unroll=None):
-        assert self.pragma_unroll is None or isinstance(self.pragma_unroll, int)
+    pass
 
 
 seq = Seq()
@@ -77,10 +73,6 @@ def format_loop_cond(lo, hi, loop_mode: LoopMode):
     strings = [loop_mode.loop_mode_name(), "(", str(lo), ", ", str(hi)]
     for attr in loop_mode.__slots__:
         value = getattr(loop_mode, attr)
-        if value is None and isinstance(loop_mode, Seq):
-            # Avoid adding pragma_unroll=None for every seq(...)
-            pass
-        else:
-            strings.append(f", {attr}={value!r}")
+        strings.append(f", {attr}={value!r}")
     strings.append(")")
     return "".join(strings)
