@@ -43,7 +43,7 @@ class WindowFeatures:
 
     """
 
-    _mem: Type["MemWin"]
+    _mem: Type["Memory"]
     _packed_tensor_shape: Tuple[int]
     _varname: CIR_Wrapper
     _dataptr: CIR_Wrapper
@@ -66,11 +66,11 @@ class WindowFeatures:
             setattr(new, attr, getattr(self, attr))
         return new
 
-    def get_mem(self) -> Type["MemWin"]:
+    def get_mem(self) -> Type["Memory"]:
         return self._mem
 
     def get_mem_name(self) -> str:
-        """Name of the MemWin type of the source tensor/window"""
+        """Name of the Memory type of the source tensor/window"""
         return self._mem.name()
 
     def get_raw_name(self) -> str:
@@ -102,7 +102,7 @@ class WindowFeatures:
         """Get the stride of the i-th array dimension in units of packed tensors"""
         strides = self._array_strides_as_packed
         if not strides:
-            raise ValueError(f"{self._memwin_name} does not support explicit strides")
+            raise ValueError(f"{self._memory_name} does not support explicit strides")
         assert len(self._array_offsets) == len(strides), "LoopIR internal error"
         return strides[i]
 
@@ -173,7 +173,7 @@ class WindowFeatures:
         """Number of packed dimensions of the source tensor/window.
 
         This is always the number of packed dimensions specified by
-        the source MemWin type.
+        the source Memory type.
 
         """
         dims = len(self._packed_offsets)
@@ -208,21 +208,21 @@ class WindowFeatures:
         return self._packed_interval_sizes[i]
 
     def get_encoder(self) -> "WindowEncoder":
-        """Get WindowEncoder for this window struct, if the MemWin supports it"""
+        """Get WindowEncoder for this window struct, if the Memory supports it"""
         encoder = self._encoder
         if encoder is None:
             raise ValueError(
-                f"{self._memwin_name} does not support WindowEncoder (window struct)"
+                f"{self._memory_name} does not support WindowEncoder (window struct)"
             )
         assert isinstance(encoder, WindowEncoder)
         return encoder
 
     def get_indexer(self) -> "WindowIndexer":
-        """Get WindowIndexer for this window, if the MemWin supports it"""
+        """Get WindowIndexer for this window, if the Memory supports it"""
         indexer = self._indexer
         if indexer is None:
             raise ValueError(
-                f"{self._memwin_name} does not support WindowIndexer (read/write to index)"
+                f"{self._memory_name} does not support WindowIndexer (read/write to index)"
             )
         assert isinstance(indexer, WindowIndexer)
         return indexer
@@ -283,7 +283,7 @@ class WindowEncoderArgs:
     scalar_info: ScalarInfo
     n_dims: int  # Number of dimensions
     const: bool
-    base_memwin_name: str
+    base_memory_name: str
 
 
 @dataclass(slots=True)
@@ -293,20 +293,20 @@ class WindowEncoder:
     scalar_info: ScalarInfo
     n_dims: int
     const: bool
-    _exo_base_memwin_name: str
+    _exo_base_memory_name: str
 
     def __init__(self, args: WindowEncoderArgs):
         self.mem = args.mem
         self.scalar_info = args.scalar_info
         self.n_dims = args.n_dims
         self.const = args.const
-        self._exo_base_memwin_name = args.base_memwin_name
+        self._exo_base_memory_name = args.base_memory_name
 
     def exo_struct_name(self) -> str:
         """Dictates the C name you use for the window struct. DON'T override this"""
 
-        if self._exo_base_memwin_name:
-            mem_suffix = "_" + self.mem.mangled_name(self._exo_base_memwin_name)
+        if self._exo_base_memory_name:
+            mem_suffix = "_" + self.mem.mangled_name(self._exo_base_memory_name)
         else:
             # Special case when using FallbackWindowEncoder
             mem_suffix = ""
@@ -382,11 +382,11 @@ class WindowEncoder:
         """Optional: return the stride on the i-th array dimension.
 
         This is given in units of number of packed tensors.
-        If the MemWin type defines 0 packed dimensions (default), then this
+        If the Memory type defines 0 packed dimensions (default), then this
         is equivalent to a stride given in count of scalars.
 
-        If the MemWin defines a WindowEncoder and this function is not defined,
-        then stride queries aren't supported for that MemWin type.
+        If the Memory defines a WindowEncoder and this function is not defined,
+        then stride queries aren't supported for that Memory type.
         """
         raise NotImplementedError()
 

@@ -72,9 +72,9 @@ from .c_window import (
 """
 
 
-_memwin_template_names = {}
-_memwin_template_base_names = {}
-_memwin_template_cache = {}
+_memory_template_names = {}
+_memory_template_base_names = {}
+_memory_template_cache = {}
 
 
 class MemGenError(Exception):
@@ -96,7 +96,7 @@ class MemGlobalC:
     The code is injected into either the header file, or the C/CUDA
     source file, wrapped with a `name`-based header guard.
     The code goes into the header file only if it's required by some
-    MemWin type that's part of a public proc's interface.
+    Memory type that's part of a public proc's interface.
 
     For two MemGlobalC instances a and b, Exo requires that
     (a.name == b.name) implies (a.code == b.code)
@@ -125,7 +125,7 @@ class MemGlobalC:
 class FreePoolTag:
     """Controls when Exo inserts the code for memory free.
 
-    If AllocableMemWin.free_pool_tag() is ...
+    If Memory.free_pool_tag() is ...
 
     * None, then the memory is freed immediately after its last use.
 
@@ -173,33 +173,33 @@ def generate_offset(indices, strides):
     return expr
 
 
-class MemWin(ABC):
-    """Base class of Memory"""
+class Memory(ABC):
+    """Memory type for backing allocations"""
 
     # Injected by @window_encoder, @window_indexer
     # The fallbacks are only used if the user never specifes a custom encoder/indexer
     _exo_window_encoder_type: Optional[Type[WindowEncoder]] = FallbackWindowEncoder
-    _exo_window_encoder_origin_memwin: Optional[Type[MemWin]] = None
+    _exo_window_encoder_origin_memory: Optional[Type[Memory]] = None
     _exo_window_indexer_type: Optional[Type[WindowIndexer]] = FallbackWindowIndexer
-    _exo_window_indexer_origin_memwin: Optional[Type[MemWin]] = None
+    _exo_window_indexer_origin_memory: Optional[Type[Memory]] = None
 
-    # Injected by @memwin_template
-    memwin_template_parameters: tuple = ()
+    # Injected by @memory_template
+    memory_template_parameters: tuple = ()
 
     @classmethod
     def name(cls):
-        return _memwin_template_names.get(cls) or cls.__name__
+        return _memory_template_names.get(cls) or cls.__name__
 
     @classmethod
     def base_name(cls):
         """Name without template parameters"""
-        return _memwin_template_base_names.get(cls) or cls.__name__
+        return _memory_template_base_names.get(cls) or cls.__name__
 
     @classmethod
     def mangled_name(cls, base_name=None):
-        """Unique C identifier for (MemWin, template parameters) combination"""
+        """Unique C identifier for (Memory, template parameters) combination"""
         fragments = [base_name or cls.base_name()]
-        mangle_parameters = cls.memwin_template_parameters
+        mangle_parameters = cls.memory_template_parameters
 
         def append_fragments(p):
             if isinstance(p, int):
@@ -312,13 +312,13 @@ class MemWin(ABC):
     @classmethod
     def make_window_encoder(cls, scalar_info, n_dims, const):
         """Do not override"""
-        origin_memwin = cls._exo_window_encoder_origin_memwin
+        origin_memory = cls._exo_window_encoder_origin_memory
         args = WindowEncoderArgs(
             cls,
             ScalarInfo(scalar_info),
             n_dims,
             const,
-            "" if not origin_memwin else origin_memwin.base_name(),
+            "" if not origin_memory else origin_memory.base_name(),
         )
         return cls._exo_window_encoder_type(args)
 
@@ -344,16 +344,10 @@ class MemWin(ABC):
         args = WindowIndexerArgs(scalar_info, n_dims, const, sname)
         return cls._exo_window_indexer_type(args)
 
-
-class AllocableMemWin(MemWin):
     @classmethod
     def free_pool_tag(cls) -> Optional[FreePoolTag]:
         """See FreePoolTag documentation."""
         return None
-
-
-class Memory(AllocableMemWin):
-    """Memory type for backing non-barrier allocations"""
 
     @classmethod
     @abstractmethod
@@ -372,22 +366,22 @@ class Memory(AllocableMemWin):
 # ----------- TEMPLATE SYSTEM -------------
 
 
-def memwin_template(class_factory):
-    """Wrapper for creating MemWin types parameterized on a tuple of args.
+def memory_template(class_factory):
+    """Wrapper for creating Memory types parameterized on a tuple of args.
 
     The name of the generated class will look like a function call
     e.g. MyMemoryName(64, 128) [akin to MyMemoryName<64, 128> in C++].
-    Cached: identically parameterized MemWins will be identical Python types.
+    Cached: identically parameterized Memory types will be identical Python types.
 
-    The parameter tuple is injected to the class as memwin_template_parameters
+    The parameter tuple is injected to the class as memory_template_parameters
 
     This has support for default positional arguments, and recursion
-    of the class_factory. In the recursive case, the MemWin class is
+    of the class_factory. In the recursive case, the Memory class is
     named based on the parameters of the inner class_factory.
 
     Usage:
 
-    @memwin_template
+    @memory_template
     def MyMemoryName(*parameters):
         @window_encoder(...)  # optional
         @window_indexer(...)  # optional
@@ -408,7 +402,7 @@ def memwin_template(class_factory):
     for param in signature.parameters.values():
         kind_name = param.kind.name
         if kind_name != "VAR_POSITIONAL" and kind_name != "POSITIONAL_OR_KEYWORD":
-            raise TypeError(f"memwin_template cannot take {kind_name} parameters")
+            raise TypeError(f"memory_template cannot take {kind_name} parameters")
         if param.default is not inspect._empty:
             defaults.append(param.default)
     min_args = max_args - len(defaults)
@@ -421,21 +415,21 @@ def memwin_template(class_factory):
             parameters = parameters + defaults[len(parameters) - min_args :]
 
         cache_key = (id(class_factory), parameters)
-        cls = _memwin_template_cache.get(cache_key)
+        cls = _memory_template_cache.get(cache_key)
         if not cls:
             cls = class_factory(*parameters)
             assert cls, f"forgot return from {class_factory}?"
-            _memwin_template_cache[cache_key] = cls
-            if cls in _memwin_template_names:
+            _memory_template_cache[cache_key] = cls
+            if cls in _memory_template_names:
                 # If class_factory calls class_factory, the outer
                 # class_factory will pass through the cls unchanged.
                 pass
             else:
                 # Common case
                 cls_name = f"{class_factory.__name__}{parameters}"
-                _memwin_template_names[cls] = cls_name
-                _memwin_template_base_names[cls] = class_factory.__name__
-                cls.memwin_template_parameters = parameters
+                _memory_template_names[cls] = cls_name
+                _memory_template_base_names[cls] = class_factory.__name__
+                cls.memory_template_parameters = parameters
         return cls
 
     return class_factory_wrapper
@@ -445,16 +439,16 @@ def memwin_template(class_factory):
 
 
 def window_encoder(encoder_cls):
-    """MemWin class decorator, add WindowEncoder"""
+    """Memory class decorator, add WindowEncoder"""
     assert issubclass(encoder_cls, WindowEncoder) or encoder_cls is None
     assert not issubclass(
         encoder_cls, FallbackWindowEncoder
     ), "you are not allowed to use this explicitly"
 
     def add_encoder(mem_cls):
-        assert issubclass(mem_cls, MemWin)
+        assert issubclass(mem_cls, Memory)
         mem_cls._exo_window_encoder_type = encoder_cls
-        mem_cls._exo_window_encoder_origin_memwin = mem_cls
+        mem_cls._exo_window_encoder_origin_memory = mem_cls
         if mem_cls._exo_window_indexer_type is FallbackWindowIndexer:
             mem_cls._exo_window_indexer_type = None
         return mem_cls
@@ -463,16 +457,16 @@ def window_encoder(encoder_cls):
 
 
 def window_indexer(indexer_cls):
-    """MemWin class decorator, add WindowIndexer"""
+    """Memory class decorator, add WindowIndexer"""
     assert issubclass(indexer_cls, WindowIndexer) or indexer_cls is None
     assert not issubclass(
         indexer_cls, FallbackWindowIndexer
     ), "you are not allowed to use this explicitly"
 
     def add_indexer(mem_cls):
-        assert issubclass(mem_cls, MemWin)
+        assert issubclass(mem_cls, Memory)
         mem_cls._exo_window_indexer_type = indexer_cls
-        mem_cls._exo_window_indexer_origin_memwin = mem_cls
+        mem_cls._exo_window_indexer_origin_memory = mem_cls
         if mem_cls._exo_window_encoder_type is FallbackWindowEncoder:
             mem_cls._exo_window_encoder_type = None
         return mem_cls

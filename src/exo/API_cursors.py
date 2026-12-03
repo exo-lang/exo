@@ -9,7 +9,7 @@ from . import API  # TODO: remove this circular import
 from .API_types import ExoType, loopir_type_to_exotype
 from .core.LoopIR import LoopIR
 from .core.configs import Config
-from .core.memory import MemWin, Memory
+from .core.memory import Memory
 
 from .core import internal_cursors as C
 from .frontend.pattern_match import match_pattern
@@ -216,13 +216,13 @@ class ArgCursor(Cursor):
 
         return self._impl._node.name
 
-    def mem(self) -> Type[MemWin]:
+    def mem(self) -> Type[Memory]:
         assert isinstance(self._impl, C.Node)
         assert isinstance(self._impl._node, LoopIR.fnarg)
         assert not self._impl._node.type.is_indexable()
 
         mem = self._impl._node.mem
-        assert issubclass(mem, MemWin)
+        assert issubclass(mem, Memory)
         return mem
 
     def is_tensor(self) -> bool:
@@ -643,13 +643,13 @@ class AllocCursor(StmtCursor):
 
         return self._impl._node.name
 
-    def mem(self) -> Type[MemWin]:
+    def mem(self) -> Type[Memory]:
         assert isinstance(self._impl, C.Node)
         assert isinstance(self._impl._node, LoopIR.Alloc)
         assert not self._impl._node.type.is_indexable()
 
         mem = self._impl._node.mem
-        assert issubclass(mem, MemWin)
+        assert issubclass(mem, Memory)
         return mem
 
     def is_tensor(self) -> bool:

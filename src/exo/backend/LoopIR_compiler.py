@@ -28,8 +28,6 @@ from ..core.memory import (
     MemIncludeC,
     MemGlobalC,
     MemGenError,
-    MemWin,
-    AllocableMemWin,
     Memory,
     DRAM,
     StaticMemory,
@@ -342,7 +340,7 @@ def ext_compile_to_strings(
 
     needed_helpers = set()
     mem_code_builder = MemCodeBuilder()
-    header_memwins = set()
+    header_memories = set()
 
     # Compile proc bodies
     seen_procs = set()
@@ -400,14 +398,14 @@ def ext_compile_to_strings(
                 if is_public_decl:
                     analyzed_public_procs.append(p)
                     for a in p.args:
-                        header_memwins.add(a.mem or DRAM)
+                        header_memories.add(a.mem or DRAM)
                 else:
                     analyzed_private_procs.append(p)
             except Exception as exc:
                 debug_log.remark(p.name, str(exc))
                 raise
 
-    memgen = mem_code_builder.generate_code(header_memwins)
+    memgen = mem_code_builder.generate_code(header_memories)
 
     header_contents = f"""
 #include <stdint.h>
@@ -684,7 +682,7 @@ class Compiler:
             for s in stmts:
                 if isinstance(s, LoopIR.Alloc):
                     mem = s.mem
-                    assert issubclass(mem, AllocableMemWin)
+                    assert issubclass(mem, Memory)
                     check |= issubclass(mem, StaticMemory)
                 elif isinstance(s, LoopIR.For):
                     check |= allocates_static_memory(s.body)
@@ -739,7 +737,7 @@ class Compiler:
         return self._needed_helpers
 
     def new_varname(self, symbol, typ, mem=None) -> str:
-        """Init envs & MemWin for new variable, except env_window_features.
+        """Init envs & Memory for new variable, except env_window_features.
 
         Give back C name for the variable (env[symbol]).
         Note, env_window_features must be initialized separately due to
@@ -770,13 +768,13 @@ class Compiler:
         # Record LoopIR type
         self.envtyp[symbol] = typ
 
-        # Record MemWin type
+        # Record Memory type
         if mem is not None:
-            assert issubclass(mem, MemWin)
+            assert issubclass(mem, Memory)
         else:
             mem = DRAM
         self.mems[symbol] = mem
-        self._mem_code_builder.register_memwin(mem, typ)
+        self._mem_code_builder.register_memory(mem, typ)
 
         return strnm
 
@@ -1012,7 +1010,7 @@ class Compiler:
             simplify_cir(self.lift_to_cir(e)) for e in shape[n_array_dims:]
         ]
 
-        # Check requirement documented in MemWin.packed_tensor_shape
+        # Check requirement documented in Memory.packed_tensor_shape
         packed_const_shape: List[int] = []
         for c in cir_packed_interval_sizes:
             if isinstance(c, CIR.Const):
@@ -1043,7 +1041,7 @@ class Compiler:
             except NotImplementedError:
                 supports_strides = False
 
-        # Handle differences between unpacking window structs (MemWin-customized)
+        # Handle differences between unpacking window structs (Memory-customized)
         # vs allocated tensors (built in logic).
         cw_array_strides = []
         cw_array_offsets = []
@@ -1051,7 +1049,7 @@ class Compiler:
             # Unpack dataptr, array offsets, maybe strides, from window
             if encoder is None:
                 kvetch(
-                    "cannot create a window when the MemWin type defines no WindowEncoder"
+                    "cannot create a window when the Memory type defines no WindowEncoder"
                 )
             cw_dataptr = cw_sym.data
             for n in range(n_array_dims):
@@ -1147,7 +1145,7 @@ class Compiler:
 
                 rhs = f"({lbtyp.ctype()})({rhs})"
 
-            mem: MemWin = self.mems[s.name]
+            mem: Memory = self.mems[s.name]
             if isinstance(s, LoopIR.Assign):
                 self.add_line(mem.write(s, lhs, rhs))
             else:
@@ -1367,7 +1365,7 @@ class Compiler:
             )
 
     def comp_fnarg_window(
-        self, e: LoopIR.expr, encoder_mem: Type[MemWin], is_const: bool
+        self, e: LoopIR.expr, encoder_mem: Type[Memory], is_const: bool
     ):
         # Create private copy of WindowFeatures, with offsets etc. updated.
         features = self.env_window_features[e.name].new_window(*self.idxs_to_cir(e))
@@ -1404,7 +1402,7 @@ class Compiler:
             if rtyp.is_indexable() or rtyp is T.bool or rtyp == T.stride:
                 return self.env[e.name]
 
-            mem: MemWin = self.mems[e.name]
+            mem: Memory = self.mems[e.name]
 
             if not mem.can_read():
                 raise MemGenError(
@@ -1535,7 +1533,7 @@ def make_utility_lines(
 # --------------------------------------------------------------------------- #
 # Builds collection of C code from code requested from Memory and
 # WindowEncoder (MemIncludeC and MemGlobalC). We place code in the header
-# file iff it's required by a MemWin type in a public proc's interface.
+# file iff it's required by a Memory type in a public proc's interface.
 
 
 @dataclass(slots=True)
@@ -1548,11 +1546,11 @@ class MemCodeResult:
 
 @dataclass(slots=True)
 class MemCodeBuilder(object):
-    # Maps header names to set of MemWin types requiring it.
-    header_used_by_dict: Dict[str, Set[Type[MemWin]]] = field(default_factory=dict)
+    # Maps header names to set of Memory types requiring it.
+    header_used_by_dict: Dict[str, Set[Type[Memory]]] = field(default_factory=dict)
 
-    # Maps MemGlobalC.name to set of MemWin types requiring the MemGlobalC
-    code_name_used_by_dict: Dict[str, Set[Type[MemWin]]] = field(default_factory=dict)
+    # Maps MemGlobalC.name to set of Memory types requiring the MemGlobalC
+    code_name_used_by_dict: Dict[str, Set[Type[Memory]]] = field(default_factory=dict)
 
     # Maps MemGlobalC.name to MemGlobalC.code
     name_to_code_dict: Dict[str, str] = field(default_factory=dict)
@@ -1560,7 +1558,7 @@ class MemCodeBuilder(object):
     # List of MemGlobal.name in the order received.
     code_name_order: List[str] = field(default_factory=list)
 
-    def register_memwin(self, mem: Type[MemWin], typ: LoopIR.type):
+    def register_memory(self, mem: Type[Memory], typ: LoopIR.type):
         glob = mem.global_()
         if isinstance(glob, str):
             # Don't call mem.mangled_name() unless required,
@@ -1578,12 +1576,12 @@ class MemCodeBuilder(object):
         glob = MemGlobalC(encoder.exo_struct_name(), sdef, tuple(depends_on))
         self._add_global(encoder.mem, glob)
 
-    def _add_include(self, mem: Type[MemWin], item: MemIncludeC):
+    def _add_include(self, mem: Type[Memory], item: MemIncludeC):
         headers = self.header_used_by_dict
         header_name = item.header_name
         headers.setdefault(header_name, set()).add(mem)
 
-    def _add_global(self, mem: Type[MemWin], item: MemGlobalC):
+    def _add_global(self, mem: Type[Memory], item: MemGlobalC):
         # Add dependecies first
         for sub_item in item.depends_on:
             if isinstance(sub_item, MemGlobalC):
@@ -1614,15 +1612,15 @@ class MemCodeBuilder(object):
 
             used_by.add(mem)
 
-    def generate_code(self, header_memwins: Set[Type[MemWin]]) -> MemCodeResult:
-        """Given set of MemWin needed in the header file, generate lists of C code"""
+    def generate_code(self, header_memories: Set[Type[Memory]]) -> MemCodeResult:
+        """Given set of Memory needed in the header file, generate lists of C code"""
         result = MemCodeResult([], [], [], [])
 
         include_pairs = sorted(self.header_used_by_dict.items(), key=lambda a: a[0])
         for header, used_by in include_pairs:
             lines = (
                 result.c_includes
-                if used_by.isdisjoint(header_memwins)
+                if used_by.isdisjoint(header_memories)
                 else result.h_includes
             )
             for user in sorted(user.name() for user in used_by):
@@ -1634,7 +1632,7 @@ class MemCodeBuilder(object):
         for name in self.code_name_order:
             used_by = self.code_name_used_by_dict[name]
             lines = (
-                result.c_code if used_by.isdisjoint(header_memwins) else result.h_code
+                result.c_code if used_by.isdisjoint(header_memories) else result.h_code
             )
             code = self.name_to_code_dict[name]
             if name.startswith("exo_win_") and name.count("_") == 2:

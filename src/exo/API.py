@@ -38,9 +38,8 @@ from .core.c_window import (
     UtilInjector,
 )
 from .core.memory import (
-    MemWin,
     Memory,
-    memwin_template,
+    memory_template,
     window_encoder,
     window_indexer,
     MemGlobalC,

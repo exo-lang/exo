@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import List, Dict, Type, Optional
 
 from ..core.cir import CIR_Wrapper
-from ..core.memory import MemWin
+from ..core.memory import Memory
 from ..core.prelude import Sym
 from ..core.LoopIR import LoopIR, T, BaseCompilerDebugLog
 
@@ -13,4 +13,4 @@ class BackendChecks:
     original: LoopIR.proc
     after_mem_analysis: LoopIR.proc
     analyzed: LoopIR.proc
-    mem_env: Dict[Sym, Type[MemWin]]
+    mem_env: Dict[Sym, Type[Memory]]

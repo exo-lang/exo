@@ -3,14 +3,13 @@ from typing import Dict, List, Type, Optional
 from .prelude import ScalarInfo
 from .memory import (
     DRAM,
-    MemWin,
     Memory,
 )
 
 
 @dataclass(slots=True)
 class AccessInfo:
-    mem: Type[MemWin] = DRAM
+    mem: Type[Memory] = DRAM
 
     # Set automatically, don't edit.
     const: bool = False

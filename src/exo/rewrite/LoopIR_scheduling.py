@@ -40,7 +40,7 @@ from ..core.proc_eqv import get_strictest_eqv_proc
 import exo.core.internal_cursors as ic
 import exo.API as api
 from ..frontend.pattern_match import match_pattern
-from ..core.memory import DRAM, AllocableMemWin
+from ..core.memory import DRAM, Memory
 from ..frontend.typecheck import check_call_types
 from ..core.loop_modes import LoopMode, seq, par
 

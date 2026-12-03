@@ -16,7 +16,7 @@ from .API_types import ExoType
 from .rewrite.LoopIR_unification import DoReplace, UnificationError
 from .core.configs import Config
 from .core.instr_class import old_style_instr_info, InstrTemplate, ProcCallGen
-from .core.memory import Memory, AllocableMemWin
+from .core.memory import Memory
 from .frontend.parse_fragment import parse_fragment
 from .core.prelude import *
 from .core import internal_cursors as ic
@@ -156,13 +156,6 @@ class ProcCallGenA(ArgumentProcessor):
         if not isinstance(proc, ProcCallGen):
             self.err("expected a Procedure or InstrTemplate object")
         return proc
-
-
-class AllocableMemWinA(ArgumentProcessor):
-    def __call__(self, mem, all_args):
-        if not is_subclass_obj(mem, AllocableMemWin):
-            self.err("expected an AllocableMemWin subclass")
-        return mem
 
 
 class MemoryA(ArgumentProcessor):
@@ -1197,7 +1190,7 @@ def set_window(proc, cursor, is_window=True):
     return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
 
 
-@sched_op([ArgOrAllocCursorA, AllocableMemWinA])
+@sched_op([ArgOrAllocCursorA, MemoryA])
 def set_memory(proc, cursor, memory_type):
     """
     Set the memory annotation on a given buffer to the provided memory.

@@ -15,10 +15,9 @@ from .rewrite.LoopIR_scheduling import SchedulingError
 from .frontend.parse_fragment import ParseFragmentError
 from .core.configs import Config
 from .core.memory import (
-    MemWin,
     Memory,
     DRAM,
-    memwin_template,
+    memory_template,
 )
 from .core.extern import Extern
 
@@ -38,9 +37,8 @@ __all__ = [
     "InstrInfo",
     "config",
     "Config",
-    "MemWin",
     "Memory",
-    "memwin_template",
+    "memory_template",
     "DRAM",
     "Extern",
     "SchedulingError",

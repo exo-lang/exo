@@ -5,8 +5,6 @@ from ..core.LoopIR import LoopIR
 
 from ..core.instr_info import InstrInfo
 from ..core.memory import (
-    MemWin,
-    AllocableMemWin,
     Memory,
     FreePoolTag,
     full_scope_free_pool_tag,
@@ -22,7 +20,7 @@ dataclass(slots=True, init=False)
 
 
 class MemoryAnalysis:
-    mem_env: Dict[Sym, Type[MemWin]]
+    mem_env: Dict[Sym, Type[Memory]]
     window_alias: Dict[Sym, Sym]
     memo: Dict[int, Set[Sym]]
 
@@ -39,7 +37,7 @@ class MemoryAnalysis:
         for a in proc.args:
             if a.type.is_numeric():
                 mem = a.mem
-                assert issubclass(mem, MemWin)
+                assert issubclass(mem, Memory)
                 self.mem_env[a.name] = mem
 
         body = self.mem_stmts(proc.body)
@@ -53,8 +51,8 @@ class MemoryAnalysis:
             proc.srcinfo,
         )
 
-    def get_sym_mem(self, nm: Sym) -> Type[MemWin]:
-        """Public interface for querying MemWin class of variable.
+    def get_sym_mem(self, nm: Sym) -> Type[Memory]:
+        """Public interface for querying Memory class of variable.
 
         If the name of a WindowStmt lhs is given, the returned type is the
         Memory of the underlying tensor being windowed.
@@ -229,7 +227,7 @@ class MemoryAnalysis:
             for ca, sa in zip(s.args, s.f.args):
                 if sa.type.is_numeric():
                     smem = sa.mem
-                    assert issubclass(smem, MemWin)
+                    assert issubclass(smem, Memory)
                     cmem = self.get_e_mem(ca)
                     if not issubclass(cmem, smem):
                         raise TypeError(
@@ -251,7 +249,7 @@ class MemoryAnalysis:
             return s.update(body=body)
         elif styp is LoopIR.Alloc:
             mem = s.mem
-            assert issubclass(mem, AllocableMemWin)
+            assert issubclass(mem, Memory)
             self.mem_env[s.name] = mem
             return s
         elif styp is LoopIR.Free:

@@ -14,7 +14,7 @@ from exo.libs.memories import (
     StaticMemory,
     DRAM_STACK,
     MemGlobalC,
-    memwin_template,
+    memory_template,
     Memory,
 )
 from exo.libs.externs import *
@@ -1001,23 +1001,23 @@ def test_name_collision_memory():
         compile_procs_to_strings([foo], "foo.h")
 
 
-@memwin_template
-def MemWinMangleTester(a, b, c):
+@memory_template
+def MemoryMangleTester(a, b, c):
     class TestMem(Memory):
         pass
 
     return TestMem
 
 
-def test_memwin_mangled_name():
-    mem = MemWinMangleTester(-10, (1, (2, 3, 4), False, True), (0, -20))
+def test_memory_mangled_name():
+    mem = MemoryMangleTester(-10, (1, (2, 3, 4), False, True), (0, -20))
     name = mem.mangled_name()
     # Negative 10, 4-tuple of (1, 3-tuple of (2, 3, 4), 0, 1), 2-tuple of (0, negative 20)
-    assert name == "MemWinMangleTester_n10_t4_1_t3_2_3_4_0_1_t2_0_n20"
+    assert name == "MemoryMangleTester_n10_t4_1_t3_2_3_4_0_1_t2_0_n20"
 
 
-@memwin_template
-def MemWinRec(n):
+@memory_template
+def MemoryRec(n):
     if n == 1:
 
         class TestMem(Memory):
@@ -1025,15 +1025,15 @@ def MemWinRec(n):
 
         return TestMem
     if n % 2 == 0:
-        return MemWinRec(n // 2)
+        return MemoryRec(n // 2)
     else:
-        return MemWinRec(3 * n + 1)
+        return MemoryRec(3 * n + 1)
 
 
-def test_memwin_recursive_mangled_name():
-    mem = MemWinRec(101)
+def test_memory_recursive_mangled_name():
+    mem = MemoryRec(101)
     name = mem.mangled_name()
-    assert name == "MemWinRec_1"
+    assert name == "MemoryRec_1"
 
 
 def test_infinity(compiler):

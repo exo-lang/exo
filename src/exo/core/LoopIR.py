@@ -15,8 +15,6 @@ from .configs import Config
 from .instr_info import InstrInfo
 from .memory import (
     DRAM,
-    MemWin,
-    AllocableMemWin,
     Memory,
     MemGlobalC,
     MemIncludeC,
@@ -60,7 +58,7 @@ module LoopIR {
 
     fnarg  = ( sym     name,
                type    type,
-               memwin? mem,
+               mem? mem,
                srcinfo srcinfo )
 
            -- name[*idx] = rhs
@@ -82,9 +80,9 @@ module LoopIR {
          | For( sym iter, expr lo, expr hi, stmt* body, loop_mode loop_mode )
            -- Allocate new variable in given memory type.
            -- Scalar type and dimension extents given by the type parameter.
-         | Alloc( sym name, type type, allocable mem )
+         | Alloc( sym name, type type, mem mem )
            -- Free is not part of public program syntax: auto-inserted for each Alloc.
-         | Free( sym name, type type, allocable mem )
+         | Free( sym name, type type, mem mem )
            -- Call to function, or execution of instr
            -- The sequential semantics of the callee are given by the original
            -- proc that was scheduled into the callee
@@ -152,8 +150,7 @@ module LoopIR {
         "name": validators.instance_of(Identifier, convert=True),
         "instr": InstrInfo,
         "sym": Sym,
-        "memwin": Type[MemWin],
-        "allocable": Type[AllocableMemWin],
+        "mem": Type[Memory],
         "extern": Extern,
         "config": Config,
         "binop": validators.instance_of(Operator, convert=True),
@@ -194,7 +191,7 @@ module UAST {
 
     fnarg   = ( sym             name,
                 type            type,
-                memwin?         mem,
+                mem?            mem,
                 srcinfo         srcinfo )
 
     stmt    = Assign  ( sym name, expr* idx, expr rhs )
@@ -204,7 +201,7 @@ module UAST {
             | Pass    ()
             | If      ( expr cond, stmt* body,  stmt* orelse )
             | For     ( sym iter,  expr cond,   stmt* body )
-            | Alloc   ( sym name, type type, allocable? mem )
+            | Alloc   ( sym name, type type, mem? mem )
             | Call    ( loopir_proc f, expr* args )
             attributes( srcinfo srcinfo )
 
@@ -242,8 +239,7 @@ module UAST {
     ext_types={
         "name": validators.instance_of(Identifier, convert=True),
         "sym": Sym,
-        "memwin": Type[MemWin],
-        "allocable": Type[AllocableMemWin],
+        "mem": Type[Memory],
         "extern": Extern,
         "config": Config,
         "loopir_proc": LoopIR.proc,

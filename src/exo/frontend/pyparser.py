@@ -17,7 +17,7 @@ from ..core.LoopIR import UAST, PAST, front_ops
 from ..core.LoopIR import uast_prim_types as _prim_types
 from ..core.prelude import *
 from ..core.extern import Extern
-from ..core.memory import MemWin, AllocableMemWin, Memory
+from ..core.memory import Memory
 from ..core.loop_modes import LoopMode, loop_mode_dict
 
 from typing import Any, Callable, Union, NoReturn, Optional
@@ -947,8 +947,8 @@ class Parser:
                     node,
                     f"expected @mem annotation to evaluate to Python type object, not {type(mem)}",
                 )
-            elif not issubclass(mem, AllocableMemWin):
-                self.err(node, f"@{mem.__name__} must be AllocableMemWin subclass")
+            elif not issubclass(mem, Memory):
+                self.err(node, f"@{mem.__name__} must be Memory subclass")
         else:
             mem = None
         typ = self.parse_alloc_type(node)

@@ -108,7 +108,7 @@ from .LoopIR import (
     Identifier,
     get_writes_of_stmts,
 )
-from .memory import MemWin, DRAM
+from .memory import Memory, DRAM
 from ..frontend.pyparser import get_ast_from_python, Parser
 from .c_window import WindowFeatures, UtilInjector, WindowIndexerResult
 
@@ -521,7 +521,7 @@ class InstrTemplate(InstrTemplateBase):
                 # fmt: on
             else:
                 mem = arg_info.mem
-            assert issubclass(mem, MemWin)
+            assert issubclass(mem, Memory)
 
         info._tparam_dict = tparam_dict
         info._formatted_tparam_kwargs = self._format_tparam_kwargs(
@@ -638,7 +638,7 @@ class InstrWindowArg:
 
     def __post_init__(self):
         # Check intact packed dimensions
-        # We documented we did this in MemWin.packed_tensor_shape
+        # We documented we did this in Memory.packed_tensor_shape
         features = self._features
         packed_tensor_shape = features.packed_tensor_shape()
         assert features.n_packed_dims() == len(packed_tensor_shape)
@@ -713,7 +713,7 @@ class InstrWindowArg:
 
         Missing indices are implicitly 0.
         Any keyword arguments given are passed-through to
-        the underlying MemWin type's window_indexer.
+        the underlying Memory type's window_indexer.
         """
         r = self.index_result(*idxs, **kwargs)
         return f"({r.code})[0]" if r.is_ptr else r.code
