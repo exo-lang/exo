@@ -216,12 +216,6 @@ class BoolA(ArgumentProcessor):
         return bval
 
 
-class InternalSrcInfoA(ArgumentProcessor):
-    def __call__(self, srcinfo, all_args):
-        assert isinstance(srcinfo, SrcInfo), "internal error"
-        return srcinfo
-
-
 class LoopModeA(ArgumentProcessor):
     def __call__(self, loop_mode, all_args):
         if isinstance(loop_mode, type):
@@ -2272,39 +2266,6 @@ def add_loop(
     stmt_c = block_cursor[0]._impl
     ir, fwd = scheduling.DoAddLoop(
         stmt_c, iter_name, hi_expr, guard, unsafe_disable_check
-    )
-    return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
-
-
-def add_if(proc, block_cursor, cond, unsafe_disable_check=False):
-    """
-    Add an if statement around some block of statements.
-    TODO: we could check the safety of this, by seeing
-    that there are no writes or write configs inside.
-
-    args:
-        block_cursor    - cursor pointing to the block to wrap
-        cond            - text, becomes if condition
-
-    rewrite:
-        `s`  <--- block_cursor
-        ->
-        `if cond:`
-        `    s`
-    """
-    return _add_if_impl(
-        proc,
-        block_cursor,
-        cond,
-        unsafe_disable_check,
-        get_srcinfo(depth=2),
-    )
-
-
-@sched_op([BlockCursorA, NewExprA("block_cursor"), BoolA, InternalSrcInfoA])
-def _add_if_impl(proc, block_cursor, cond, unsafe_disable_check, srcinfo):
-    ir, fwd = scheduling.DoAddIf(
-        block_cursor._impl, cond, unsafe_disable_check, srcinfo
     )
     return Procedure(ir, _provenance_eq_Procedure=proc, _forward=fwd)
 

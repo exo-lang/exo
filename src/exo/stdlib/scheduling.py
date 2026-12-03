@@ -83,7 +83,6 @@ from ..API_scheduling import (
     remove_loop,
     unsafe_remove_if,
     add_loop,
-    add_if,
     unroll_loop,
     #
     # guard rewriting

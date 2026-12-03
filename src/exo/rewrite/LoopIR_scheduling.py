@@ -2746,23 +2746,6 @@ def DoAddLoop(stmt_cursor, var, hi, guard, unsafe_disable_check):
     return ir, fwd
 
 
-def DoAddIf(
-    block_cursor: ic.Block,
-    cond: LoopIR.expr,
-    unsafe_disable_check: bool,
-    srcinfo: SrcInfo,
-):
-    proc = block_cursor.get_root()
-
-    assert unsafe_disable_check, "not implemented"
-
-    def wrapper(body):
-        return LoopIR.If(cond, body, [], srcinfo)
-
-    ir, fwd = block_cursor._wrap(wrapper, "body")
-    return ir, fwd
-
-
 # --------------------------------------------------------------------------- #
 # --------------------------------------------------------------------------- #
 #   Factor out a sub-statement as a Procedure scheduling directive
@@ -4320,7 +4303,6 @@ __all__ = [
     "DoDivideLoop",
     "DoUnroll",
     "DoAddLoop",
-    "DoAddIf",
     "DoCutLoop",
     "DoJoinLoops",
     "DoShiftLoop",
