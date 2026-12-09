@@ -199,7 +199,7 @@ class SyncStateBuilder:
             # solitary=True as there's only one built-in cluster sync per cluster
             lowered = LoweredBarrier(True, LoweredBarrierType.cluster_sync)
         else:
-            lowered = LoweredBarrier(False, LoweredBarrierType.cluster_sync)
+            lowered = LoweredBarrier(False, LoweredBarrierType.garden_variety_fence)
         arrive_lines = []
         await_lines = []
 
