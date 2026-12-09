@@ -196,7 +196,8 @@ The 0-thread-pitch iterators are no-ops for distribution - they're permitted but
 ## Documentation Resources
 
 ### AI-Optimized Spork Documentation
-The Exo-GPU (Spork) documentation is available in an AI-friendly format at `../spork/docs/spork_b/`. This documentation is structured for optimal context window usage:
+The Exo-GPU (Spork) documentation is available in an AI-friendly format at `../spork/docs/spork_b/` [https://github.com/akeley98/spork.git](spork repo).
+This documentation is structured for optimal context window usage:
 
 - **Sections and definitions**: Stored in `*.tex` files (one per section/definition)
 - **Code listings**: Plain text code stored in `*.0.txt` files (preferred for reading)
