@@ -86,6 +86,8 @@ class GemmConfig:
     # Exact K_cluster the gemm is specialized for. For now, required for the
     # scheduled ping-pong gemm (schedule_gemm), and not supported otherwise.
     K_cluster: Optional[int] = None
+    # Backdoor for const K_cluster, don't wrap the proc.
+    K_cluster_no_wrap: bool = False
     # For sync_check testing, create wrong gemms
     bug: GemmTestBug = GemmTestBug.none
 
@@ -1524,6 +1526,12 @@ def schedule_gemm(config: GemmConfig, cases=None):
     if config.ping_pong:
         assert config.K_cluster is not None, "scheduled ping-pong needs fixed K_cluster"
         inner = schedule_ping_pong_gemm(config)
+        if config.K_cluster_no_wrap:
+            # Backdoor, return underlying proc (for sync check benchmark)
+            # without the wrapper that papers over the missing K_cluster argument.
+            # This is not compatible with sporkbench.
+            assert cases is None, "sporkbench can't support K_cluster_no_wrap=True"
+            return inner
         gemm = wrap_fixed_K_cluster_gemm(inner, config)
         if cases is not None:
             cases.append(config.make_sporkbench_case(True))
