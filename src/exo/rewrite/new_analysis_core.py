@@ -489,10 +489,10 @@ def aeNegPos(e, pos, env=None, res=None):
         if key not in env:
             env[key] = pos
         else:
-            old_pos = env[e.name]
+            old_pos = env[key]
             if pos != old_pos:
-                env[e.name] = "0"
-    elif isinstance(e, (A.Unk, A.Const, A.Stride, A.ConstSym)):
+                env[key] = "0"
+    elif isinstance(e, (A.Unk, A.Const, A.ConstSym)):
         pass
     elif isinstance(e, A.Not):
         negpos = "-" if pos == "+" else "+" if pos == "-" else "0"
@@ -512,8 +512,8 @@ def aeNegPos(e, pos, env=None, res=None):
 
         # propagate values pushed onto strides in the body back to
         # their definitions
-        for k, s, kp in zip(keys, e.strides, key_pos):
-            aeNegPos(s, kp, env, res)
+        for k, s in zip(keys, e.strides):
+            aeNegPos(s, key_pos[k], env, res)
 
     elif isinstance(e, A.Select):
         aeNegPos(e.cond, pos, env, res)

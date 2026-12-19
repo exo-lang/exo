@@ -384,10 +384,10 @@ def ld_i8_block(
     dst: [i8][m, n, 16] @ GEMM_SCRATCH,
 ):
     assert n <= 16
-    assert m <= 4
+    assert m <= 16
     assert stride(src, 1) == 1
-    assert stride(dst, 0) == 16
-    assert stride(dst, 1) == 1
+    assert stride(dst, 1) == 16
+    assert stride(dst, 2) == 1
 
     for i in seq(0, n):
         for j in seq(0, m):
@@ -481,8 +481,8 @@ def zero_block_id2(
 ):
     assert n <= 16
     assert m <= 4
-    assert stride(dst, 0) == 16
-    assert stride(dst, 1) == 1
+    assert stride(dst, 1) == 16
+    assert stride(dst, 2) == 1
 
     for i in seq(0, n):
         for j in seq(0, m):
@@ -736,8 +736,9 @@ def ld_acc_i32_vector(
     dst: [i32][n, 16] @ GEMM_ACCUM,
 ):
     assert n <= 16
-    assert stride(dst, 0) == 1
-    assert stride(src, 0) == 1
+    assert stride(src, 1) == 1
+    assert stride(dst, 0) == 16
+    assert stride(dst, 1) == 1
 
     for i in seq(0, n):
         for j in seq(0, 16):
@@ -754,8 +755,9 @@ def do_ld_acc_i32_vector(
     dst: [i32][n, 16] @ GEMM_ACCUM,
 ):
     assert n <= 16
-    assert stride(dst, 0) == 1
-    assert stride(src, 0) == 1
+    assert stride(src, 1) == 1
+    assert stride(dst, 0) == 16
+    assert stride(dst, 1) == 1
 
     for i in seq(0, n):
         for j in seq(0, 16):

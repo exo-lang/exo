@@ -30,6 +30,7 @@ from .new_eff import (
     Check_IsDeadAfter,
     Check_IsIdempotent,
     Check_ExprBound,
+    Check_CallPreds,
     Check_Aliasing,
 )
 
@@ -2774,6 +2775,13 @@ def DoInsertNoopCall(gap, proc, args):
         raise SchedulingError(f"Function argument type mismatch:" + msg)
 
     check_call_types(err_handler, args, proc.args)
+
+    failed_pred = Check_CallPreds(ir, [call_stmt], proc, args)
+    if failed_pred is not None:
+        raise SchedulingError(
+            f"Could not verify assertion `{failed_pred}` in "
+            f"{proc.name} at {failed_pred.srcinfo}"
+        )
 
     return ir, fwd
 

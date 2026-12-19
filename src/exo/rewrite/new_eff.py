@@ -84,10 +84,12 @@ class AWin:
                 pi += 1
         return APoint(self.name, coords, pt.typ)
 
+    def get_strides(self):
+        return [s for c, s in zip(self.coords, self.strides) if not c.is_pt]
+
     # get a stride
     def get_stride(self, ndim):
-        interval_strides = [s for c, s in zip(self.coords, self.strides) if not c.is_pt]
-        return interval_strides[ndim]
+        return self.get_strides()[ndim]
 
 
 def AWinAlloc(name, sizes):
@@ -201,7 +203,7 @@ class AEnv:
                     res = ALetTuple(bd.names, bd.rhs, res)
                 elif isinstance(bd, WinBind):
                     # bind strides...
-                    res = ALetStride(bd.name, bd.rhs.strides, res)
+                    res = ALetStride(bd.name, bd.rhs.get_strides(), res)
                     # TODO: Probably need to introduce let bindings
                     # for coordinates in a way to get the values of globals
                     # at the site of windowing correct
@@ -339,7 +341,8 @@ def lift_e(e):
                 assert len(e.idx) == 0
                 return A.Var(e.name, e.type, e.srcinfo)
             elif isinstance(e, LoopIR.Const):
-                return A.Const(e.val, e.type, e.srcinfo)
+                typ = T.bool if isinstance(e.val, bool) else e.type
+                return A.Const(e.val, typ, e.srcinfo)
             elif isinstance(e, LoopIR.BinOp):
                 return A.BinOp(e.op, lift_e(e.lhs), lift_e(e.rhs), e.type, e.srcinfo)
             elif isinstance(e, LoopIR.USub):
@@ -605,7 +608,16 @@ def call_bindings(call_args, sig_args):
                 # in order to avoid stupid errors in the lowering
                 shape = fa.type.shape()
                 if len(shape) > 0:
-                    aenvs.append(AEnv(fa.name, AWinAlloc(a.name, shape)))
+                    if not a.type.is_win():
+                        win = AWinAlloc(a.name, shape)
+                    else:
+                        coords = [AWinCoord(is_pt=False, val=AInt(0)) for _ in shape]
+                        strides = [
+                            A.Stride(a.name, i, T.stride, a.srcinfo)
+                            for i in range(len(shape))
+                        ]
+                        win = AWin(a.name, coords, strides)
+                    aenvs.append(AEnv(fa.name, win))
                 else:
                     aenvs.append(AEnv(fa.name, AWin(a.name, [], [])))
         else:
@@ -1267,17 +1279,27 @@ class ContextExtraction:
         self.proc = proc
         self.stmts = stmts
 
+    def get_arg_globenv(self):
+        return aenv_join(
+            [
+                AEnv(a.name, AWinAlloc(a.name, a.type.shape()))
+                for a in self.proc.args
+                if a.type.is_tensor_or_window() and not a.type.is_win()
+            ]
+        )
+
     def get_control_predicate(self):
+        arg_G = self.get_arg_globenv()
         assumed = AAnd(*[lift_e(p) for p in self.proc.preds])
         # collect assumptions that size arguments are positive
         pos_sizes = AAnd(
             *[AInt(a.name) > AInt(0) for a in self.proc.args if a.type == T.size]
         )
         ctrlp = self.ctrlp_stmts(self.proc.body)
-        return AAnd(assumed, pos_sizes, ctrlp)
+        return arg_G(AAnd(assumed, pos_sizes, ctrlp))
 
     def get_pre_globenv(self):
-        return self.preenv_stmts(self.proc.body)
+        return self.get_arg_globenv() + self.preenv_stmts(self.proc.body)
 
     def get_posteffs(self):
         a = self.posteff_stmts(self.proc.body)
@@ -2257,6 +2279,69 @@ def Check_CodeIsDead(proc, stmts):
             f"Code is not dead, because values modified might be "
             f"read later outside this proc"
         )
+
+
+def _subst_call_pred(e, subst):
+    if isinstance(e, LoopIR.Read):
+        assert not e.type.is_numeric()
+        return subst[e.name] if e.name in subst else e
+    elif isinstance(e, (LoopIR.Const, LoopIR.ReadConfig)):
+        return e
+    elif isinstance(e, LoopIR.USub):
+        return LoopIR.USub(_subst_call_pred(e.arg, subst), e.type, e.srcinfo)
+    elif isinstance(e, LoopIR.BinOp):
+        return LoopIR.BinOp(
+            e.op,
+            _subst_call_pred(e.lhs, subst),
+            _subst_call_pred(e.rhs, subst),
+            e.type,
+            e.srcinfo,
+        )
+    elif isinstance(e, LoopIR.StrideExpr):
+        if e.name not in subst:
+            return e
+        lookup = subst[e.name]
+        if isinstance(lookup, LoopIR.Read):
+            assert len(lookup.idx) == 0
+            return LoopIR.StrideExpr(lookup.name, e.dim, e.type, e.srcinfo)
+        elif isinstance(lookup, LoopIR.WindowExpr):
+            windowed_orig_dims = [
+                d for d, w in enumerate(lookup.idx) if isinstance(w, LoopIR.Interval)
+            ]
+            dim = windowed_orig_dims[e.dim]
+            return LoopIR.StrideExpr(lookup.name, dim, e.type, e.srcinfo)
+        else:
+            assert False, f"bad case: {type(lookup)}"
+    else:
+        assert False, f"bad case: {type(e)}"
+
+
+def Check_CallPreds(proc, stmts, subproc, call_args):
+    if len(subproc.preds) == 0:
+        return None
+    assert len(stmts) > 0
+    assert len(subproc.args) == len(call_args)
+
+    subst = {sig.name: arg for sig, arg in zip(subproc.args, call_args)}
+
+    ctxt = ContextExtraction(proc, stmts)
+    p_ctrl = ctxt.get_control_predicate()
+    G = ctxt.get_pre_globenv()
+
+    slv = SMTSolver(verbose=False)
+    slv.push()
+    slv.assume(AMay(p_ctrl))
+
+    failed_pred = None
+    for pred in subproc.preds:
+        pred_subst = _subst_call_pred(pred, subst)
+        query = ADef(G(lift_e(pred_subst)))
+        if not slv.verify(query):
+            failed_pred = pred
+            break
+
+    slv.pop()
+    return failed_pred
 
 
 # --------------------------------------------------------------------------- #

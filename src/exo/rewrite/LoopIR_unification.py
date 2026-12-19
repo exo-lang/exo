@@ -15,10 +15,11 @@ from ..core.LoopIR import (
     Alpha_Rename,
     comparision_ops,
     LoopIR_Dependencies,
+    create_window_type,
 )
 from .LoopIR_scheduling import SchedulingError
 from ..core.prelude import *
-from .new_eff import Check_Aliasing
+from .new_eff import Check_Aliasing, Check_CallPreds
 import exo.core.internal_cursors as ic
 
 
@@ -84,10 +85,13 @@ def DoReplace(subproc, block_cursor):
         raise SchedulingError("Not enough statements to match")
 
     # prevent name clashes between the statement block and sub-proc
+    proc = block_cursor.get_root()
     temp_subproc = Alpha_Rename(subproc).result()
     stmts = [c._node for c in block_cursor[:n_stmts]]
     live_vars = Get_Live_Variables(block_cursor[0])
-    new_args = Unification(temp_subproc, stmts, live_vars).result()
+    new_args = Unification(
+        temp_subproc, stmts, live_vars, proc=proc, orig_subproc=subproc
+    ).result()
 
     # but don't use a different LoopIR.proc for the callsite itself
     new_call = LoopIR.Call(subproc, new_args, stmts[0].srcinfo)
@@ -275,7 +279,7 @@ def sub(x, y):
 
 
 @extclass(UEq.problem)
-def solve(prob):
+def solve_iter(prob, max_solutions=1):
     solver = _get_smt_solver()
 
     known_list = prob.knowns
@@ -358,9 +362,15 @@ def solve(prob):
             assert False, "bad case"
 
     prob_pred = SMT.And(*[lower_p(p) for p in prob.preds])
-    if not solver.is_sat(prob_pred):
-        return None
-    else:
+
+    for attempt in range(max_solutions):
+        if attempt == 0:
+            if not solver.is_sat(prob_pred):
+                return
+        else:
+            if not solver.solve():
+                return
+
         solutions = dict()
         for hole_var in prob.holes:
             x_syms = get_var(hole_var)
@@ -389,7 +399,21 @@ def solve(prob):
             val = solver.get_py_value(case_set[x])
             solutions[x] = int(val)
 
-        return solutions
+        yield solutions
+
+        if not case_set or attempt + 1 >= max_solutions:
+            return
+        if attempt == 0:
+            solver.add_assertion(prob_pred)
+        cur_cases = SMT.And(
+            *[SMT.Equals(case_set[x], SMT.Int(solutions[x])) for x in case_set]
+        )
+        solver.add_assertion(SMT.Not(cur_cases))
+
+
+@extclass(UEq.problem)
+def solve(prob):
+    return next(prob.solve_iter(max_solutions=1), None)
 
 
 # --------------------------------------------------------------------------- #
@@ -555,14 +579,7 @@ class BufVar:
             which_case = ueq_solutions[self.case_var]
             case = self.cases[which_case]
 
-            def subtract(hi, lo):
-                if isinstance(lo, LoopIR.Const) and lo.val == 0:
-                    return hi
-                else:
-                    return LoopIR.BinOp("-", hi, lo, T.index, hi.srcinfo)
-
             idx = []
-            win_shape = []
             for w in case:
                 if isinstance(w, Sym):
                     pt = UObj.from_ueq(ueq_solutions[w], srcinfo)
@@ -571,15 +588,13 @@ class BufVar:
                     lo = UObj.from_ueq(ueq_solutions[w[0]], srcinfo)
                     hi = UObj.from_ueq(ueq_solutions[w[1]], srcinfo)
                     idx.append(LoopIR.Interval(lo, hi, srcinfo))
-                    win_shape.append(subtract(hi, lo))
 
-            as_tensor = T.Tensor(win_shape, True, buf_typ.type)
-            w_typ = T.Window(buf_typ, as_tensor, buf, idx)
+            w_typ = create_window_type(buf, buf_typ, idx)
             return LoopIR.WindowExpr(buf, idx, w_typ, srcinfo)
 
 
 class Unification:
-    def __init__(self, subproc, stmt_block, live_vars):
+    def __init__(self, subproc, stmt_block, live_vars, proc=None, orig_subproc=None):
         self.equations = []
         self.stmt_block = stmt_block
 
@@ -679,13 +694,8 @@ class Unification:
         ]
         ueq_prob = UEq.problem(holes, knowns, self.equations)
 
-        # solve the problem
-        solutions = ueq_prob.solve()
-        if solutions is None:
-            raise UnificationError(f"Unification of various index expressions failed")
-
         # construct the solution arguments
-        def get_arg(fa):
+        def get_arg(fa, solutions):
             if fa.type.is_indexable():
                 return self.from_ueq(solutions[fa.name], stmt_block[0].srcinfo)
             elif fa.type == T.bool:
@@ -698,7 +708,10 @@ class Unification:
                     # subprocedure argument must be consistent
                     assert False, "bad case"
             elif fa.type == T.stride:
-                if fa.name in self.stride_holes:
+                if (
+                    fa.name in self.stride_holes
+                    and self.stride_holes[fa.name] is not False
+                ):
                     return self.stride_holes[fa.name]
                 else:
                     raise UnificationError(f"stride argument {fa.name}" + " unused")
@@ -707,7 +720,35 @@ class Unification:
                 bufvar = self.buf_holes[fa.name]
                 return bufvar.get_solution(self, solutions, stmt_block[0].srcinfo)
 
-        self.new_args = [get_arg(fa) for fa in subproc.args]
+        has_multi_cases = any(len(bv.cases) > 1 for bv in self.buf_holes.values())
+        max_solutions = 16 if (proc is not None and has_multi_cases) else 1
+
+        # solve the problem and check subproc assertions in context
+        found_any = False
+        last_failed_pred = None
+        callee_for_preds = orig_subproc if orig_subproc is not None else subproc
+        self.new_args = None
+
+        for solutions in ueq_prob.solve_iter(max_solutions=max_solutions):
+            found_any = True
+            candidate_args = [get_arg(fa, solutions) for fa in subproc.args]
+            if proc is not None and len(callee_for_preds.preds) > 0:
+                failed_pred = Check_CallPreds(
+                    proc, stmt_block, callee_for_preds, candidate_args
+                )
+                if failed_pred is not None:
+                    last_failed_pred = failed_pred
+                    continue
+            self.new_args = candidate_args
+            break
+
+        if not found_any:
+            raise UnificationError(f"Unification of various index expressions failed")
+        if self.new_args is None:
+            raise UnificationError(
+                f"Could not verify assertion `{last_failed_pred}` in "
+                f"{callee_for_preds.name} at {last_failed_pred.srcinfo}"
+            )
 
     def err(self):
         raise TypeError("subproc and pattern don't match")

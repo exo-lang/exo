@@ -364,7 +364,7 @@ def mm512_mask_fmadd_ps(
     C: [f32][16] @ AVX512,
 ):
     assert N >= 1
-    assert N < 16
+    assert N <= 16
     assert stride(A, 0) == 1
     assert stride(B, 0) == 1
     assert stride(C, 0) == 1
@@ -397,7 +397,7 @@ def mm512_mask_set1_ps(
     src: [f32][1],
 ):
     assert N >= 1
-    assert N < 16
+    assert N <= 16
     assert stride(dst, 0) == 1
 
     for i in seq(0, 16):

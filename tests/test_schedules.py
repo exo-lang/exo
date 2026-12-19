@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from exo import ParseFragmentError, proc, DRAM, Procedure, config
+from exo import ParseFragmentError, proc, instr, DRAM, Procedure, config
 from exo.libs.memories import GEMM_SCRATCH
+from exo.rewrite.LoopIR_unification import UnificationError
 from exo.stdlib.scheduling import *
+from exo.stdlib.stdlib import replace_all_stmts
 from exo.platforms.x86 import *
 from exo.API_types import *
 
@@ -4745,3 +4747,229 @@ def test_reorder_stmts_window1():
 
     with pytest.raises(SchedulingError, match="do not commute"):
         reorder_stmts(foo, foo.find("t[_] = 1.0").expand(0, 1))
+
+
+def test_replace_assert_size_issue_758():
+    @instr("dummy_load_whatever({dst}, {s})")
+    def dummy_load(N: size, dst: [R][N], s: R):
+        assert N == 8
+        for i in seq(0, N):
+            dst[i] = s
+
+    @proc
+    def foo(x: R[256], y: R[256], a: R):
+        for i in seq(0, 256):
+            x[i] = a
+            y[i] = a
+
+    bad = divide_loop(foo, foo.find_loop("i"), 128, ["io", "ii"], perfect=True)
+    bad = fission(bad, bad.find("x[_] = _").after())
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `N == 8` in dummy_load",
+    ):
+        replace(bad, bad.find_loop("ii"), dummy_load, quiet=True)
+
+    bad2 = divide_loop(foo, foo.find_loop("i"), 2, ["io", "ii"], perfect=True)
+    bad2 = fission(bad2, bad2.find("x[_] = _").after())
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `N == 8` in dummy_load",
+    ):
+        replace(bad2, bad2.find_loop("ii"), dummy_load, quiet=True)
+
+    good = divide_loop(foo, foo.find_loop("i"), 8, ["io", "ii"], perfect=True)
+    good = fission(good, good.find("x[_] = _").after())
+    good = replace(good, good.find_loop("ii"), dummy_load)
+    assert "dummy_load(8, x[8 * io + 0:8 * io + 8], a)" in str(good)
+
+
+def test_replace_assert_in_if_and_loop_context():
+    @instr("tail_fill({N}, {dst}, {s})")
+    def tail_fill(N: size, dst: [R][N], s: R):
+        assert N >= 1
+        assert N <= 8
+        for i in seq(0, N):
+            dst[i] = s
+
+    @proc
+    def unguarded(M: size, x: R[M], a: R):
+        for i in seq(0, M):
+            x[i] = a
+
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `N <= 8` in tail_fill",
+    ):
+        replace(unguarded, unguarded.find_loop("i"), tail_fill, quiet=True)
+
+    @proc
+    def guarded_if(M: size, x: R[M], a: R):
+        if M <= 8:
+            for i in seq(0, M):
+                x[i] = a
+
+    res_if = replace(guarded_if, guarded_if.find_loop("i"), tail_fill)
+    assert "tail_fill(M, x[0:M], a)" in str(simplify(res_if))
+
+    @proc
+    def guarded_loop(x: R[16], a: R):
+        for m in seq(1, 9):
+            for i in seq(0, m):
+                x[i] = a
+
+    res_loop = replace(guarded_loop, guarded_loop.find_loop("i"), tail_fill)
+    assert "tail_fill(m, x[0:m], a)" in str(simplify(res_loop))
+
+
+def test_replace_assert_stride_contiguous_vs_strided():
+    @instr("vec_store4({dst}, {s})")
+    def vec_store4(dst: [f32][4], s: f32):
+        assert stride(dst, 0) == 1
+        for k in seq(0, 4):
+            dst[k] = s
+
+    @proc
+    def row_and_col(A: f32[8, 4], s: f32):
+        for i in seq(0, 8):
+            for j in seq(0, 4):
+                A[i, j] = s
+        for j in seq(0, 4):
+            for i in seq(0, 4):
+                A[i, j] = s
+
+    # Row slice A[i, 0:4] has stride(A, 1) == 1 -> succeeds
+    p = replace(row_and_col, row_and_col.find_loop("j #0"), vec_store4)
+    assert "vec_store4(A[i, 0:4], s)" in str(simplify(p))
+
+    # Column slice A[0:4, j] has stride(A, 0) == 4 != 1 -> fails
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `stride\(dst, 0\) == 1` in vec_store4",
+    ):
+        replace(p, p.find_loop("i #1"), vec_store4, quiet=True)
+
+    # WindowStmt row vs column slice
+    @proc
+    def via_window_stmt(A: f32[8, 4], s: f32):
+        w_row = A[2, 0:4]
+        for k in seq(0, 4):
+            w_row[k] = s
+        w_col = A[0:4, 1]
+        for k in seq(0, 4):
+            w_col[k] = s
+
+    pw = replace(via_window_stmt, via_window_stmt.find_loop("k #0"), vec_store4)
+    assert "vec_store4(w_row[0:4], s)" in str(pw)
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `stride\(dst, 0\) == 1` in vec_store4",
+    ):
+        replace(pw, pw.find_loop("k"), vec_store4, quiet=True)
+
+    # Window argument without vs with explicit stride assertion
+    @proc
+    def win_no_assert(W: [f32][8, 4], s: f32):
+        for j in seq(0, 4):
+            W[0, j] = s
+
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `stride\(dst, 0\) == 1` in vec_store4",
+    ):
+        replace(win_no_assert, win_no_assert.find_loop("j"), vec_store4, quiet=True)
+
+    win_with_assert = win_no_assert.add_assertion("stride(W, 1) == 1")
+    win_with_assert = replace(
+        win_with_assert, win_with_assert.find_loop("j"), vec_store4
+    )
+    assert "vec_store4(W[0, 0:4], s)" in str(win_with_assert)
+
+
+def test_replace_assert_stride_multi_case_selection():
+    @instr("load_elem1({dst}, {src})")
+    def load_elem1(dst: f32, src: [f32][1]):
+        assert stride(src, 0) == 1
+        dst = src[0]
+
+    @proc
+    def col_major_win(W: [f32][8, 4], y: f32):
+        assert stride(W, 0) == 1
+        y = W[2, 3]
+
+    # Only dimension 0 of W has unit stride, so unification must choose W[2:3, 3]
+    res = replace(col_major_win, col_major_win.find("y = _"), load_elem1)
+    assert "load_elem1(y, W[2:3, 3])" in str(res)
+
+
+def test_replace_all_selects_matching_assertion():
+    @instr("vec_fill_8({dst}, {s})")
+    def vec_fill_8(N: size, dst: [f32][N], s: f32):
+        assert N == 8
+        assert stride(dst, 0) == 1
+        for i in seq(0, N):
+            dst[i] = s
+
+    @instr("vec_fill_16({dst}, {s})")
+    def vec_fill_16(N: size, dst: [f32][N], s: f32):
+        assert N == 16
+        assert stride(dst, 0) == 1
+        for i in seq(0, N):
+            dst[i] = s
+
+    @proc
+    def foo(x: f32[16], y: f32[8], s: f32):
+        for i in seq(0, 16):
+            x[i] = s
+        for j in seq(0, 8):
+            y[j] = s
+
+    res_all = replace_all(foo, [vec_fill_8, vec_fill_16])
+    assert "vec_fill_16(16, x[0:16], s)" in str(res_all)
+    assert "vec_fill_8(8, y[0:8], s)" in str(res_all)
+
+    res_stmts = replace_all_stmts(foo, [vec_fill_8, vec_fill_16])
+    assert "vec_fill_16(16, x[0:16], s)" in str(res_stmts)
+    assert "vec_fill_8(8, y[0:8], s)" in str(res_stmts)
+
+
+def test_replace_assert_config_field():
+    @config
+    class CfgStride:
+        st: stride
+
+    @instr("cfg_vec_load({dst}, {src})")
+    def cfg_vec_load(dst: [f32][4], src: [f32][4]):
+        assert stride(dst, 0) == 1
+        assert stride(src, 0) == CfgStride.st
+        for i in seq(0, 4):
+            dst[i] = src[i]
+
+    @proc
+    def foo(A: f32[4, 8], out: f32[4]):
+        for i in seq(0, 4):
+            out[i] = A[i, 0]
+
+    with pytest.raises(
+        UnificationError,
+        match=r"Could not verify assertion `stride\(src, 0\) == CfgStride.st`",
+    ):
+        replace(foo, foo.find_loop("i"), cfg_vec_load, quiet=True)
+
+    foo_cfg = write_config(foo, foo.body().before(), CfgStride, "st", "stride(A, 0)")
+    foo_cfg = replace(foo_cfg, foo_cfg.find_loop("i"), cfg_vec_load)
+    assert "cfg_vec_load(out[0:4], A[0:4, 0])" in str(foo_cfg)
+
+
+def test_insert_noop_call_assert_fail():
+    @proc
+    def foo(n: size, x: i8[n], locality_hint: size):
+        pass
+
+    with pytest.raises(
+        SchedulingError,
+        match=r"Could not verify assertion `locality_hint < 8` in prefetch",
+    ):
+        insert_noop_call(
+            foo, foo.find("pass").before(), prefetch, ["x[1:2]", "locality_hint"]
+        )
