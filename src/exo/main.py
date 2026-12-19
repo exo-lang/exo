@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.machinery
 import importlib.util
 import inspect
+import itertools
+import re
 import sys
 
 from pathlib import Path
@@ -126,13 +129,30 @@ def get_procs_from_module(user_module):
     return library
 
 
+_user_module_counter = itertools.count()
+
+
 def load_user_code(path: Path):
-    module_path = path.resolve(strict=True)
+    module_path = Path(path).resolve(strict=True)
     if not module_path.is_file():
         raise ValueError(f"Expected path to a file, got: {module_path}")
-    spec = importlib.util.spec_from_file_location(module_path.stem, str(module_path))
+    stem = re.sub(r"\W", "_", module_path.stem)
+    module_name = f"__exo_user_code_{next(_user_module_counter)}_{stem}"
+    while module_name in sys.modules:
+        module_name = f"__exo_user_code_{next(_user_module_counter)}_{stem}"
+    spec = importlib.util.spec_from_file_location(module_name, str(module_path))
+    if spec is None:
+        loader = importlib.machinery.SourceFileLoader(module_name, str(module_path))
+        spec = importlib.util.spec_from_file_location(
+            module_name, str(module_path), loader=loader
+        )
     user_module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(user_module)
+    sys.modules[module_name] = user_module
+    try:
+        spec.loader.exec_module(user_module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return user_module
 
 
