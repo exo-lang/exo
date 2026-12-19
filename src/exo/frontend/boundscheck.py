@@ -134,6 +134,8 @@ def negate_expr(e):
                 return E.BinOp("or", l, r, Tbool, e.srcinfo)
             elif e.lhs.type.is_indexable() and e.rhs.type.is_indexable():
                 return E.BinOp("or", change_op("<"), change_op(">"), Tbool, e.srcinfo)
+            elif e.lhs.type.is_stridable() and e.rhs.type.is_stridable():
+                return E.Not(e, Tbool, e.srcinfo)
             else:
                 assert False, "TODO: add != support explicitly..."
     elif isinstance(e, E.Select):
@@ -180,7 +182,7 @@ def eff_subst(env, eff):
             eff.srcinfo,
         )
     elif isinstance(eff, E.Stride):
-        name = env[eff.name] if eff.name in env else eff
+        name = env[eff.name] if eff.name in env else eff.name
         return E.Stride(name, eff.dim, eff.type, eff.srcinfo)
     elif isinstance(eff, E.Select):
         return E.Select(
@@ -333,9 +335,9 @@ def eff_concat(e1, e2, srcinfo=None):
         if not ce.pred:
             return ce.value
         else:
-            # TODO: Fix! I'm not sure what is the intent here..
-            old_val = E.ConfigField(ce.config, ce.field, T.bool, srcinfo)
-            return E.Select(ce.pred, ce.value, old_val, T.bool, srcinfo)
+            typ = ce.config.lookup_type(ce.field)
+            old_val = E.ConfigField(ce.config, ce.field, typ, srcinfo)
+            return E.Select(ce.pred, ce.value, old_val, typ, srcinfo)
 
     # substitute on the basis of writes in the first effect
     env = {(ce.config, ce.field): write_val(ce) for ce in e1.config_writes}
@@ -1034,7 +1036,9 @@ class CheckBounds:
                     subst[sig.name] = arg
 
                     if sig.type.is_numeric():
-                        if isinstance(arg, LoopIR.Read):
+                        if isinstance(arg, LoopIR.Read) and not isinstance(
+                            arg.type, T.Window
+                        ):
                             bind[sig.name] = arg.name
 
                         # need to check that the argument shape
@@ -1080,7 +1084,12 @@ class CheckBounds:
 
                 body_eff = eff_concat(eff, body_eff)
 
-            elif isinstance(stmt, (LoopIR.Pass, LoopIR.WindowStmt)):
+            elif isinstance(stmt, LoopIR.WindowStmt):
+                body_eff = self.translate_eff(
+                    body_eff, stmt.name, stmt.rhs.type, type_env
+                )
+
+            elif isinstance(stmt, LoopIR.Pass):
                 pass
 
             else:
@@ -1133,9 +1142,52 @@ class CheckBounds:
         assert isinstance(eff, E.effect)
         assert isinstance(win_typ, T.Window)
 
+        def translate_expr(e):
+            if isinstance(e, (E.Var, E.Const, E.ConfigField)):
+                return e
+            elif isinstance(e, E.Not):
+                return E.Not(translate_expr(e.arg), e.type, e.srcinfo)
+            elif isinstance(e, E.BinOp):
+                return E.BinOp(
+                    e.op,
+                    translate_expr(e.lhs),
+                    translate_expr(e.rhs),
+                    e.type,
+                    e.srcinfo,
+                )
+            elif isinstance(e, E.Select):
+                return E.Select(
+                    translate_expr(e.cond),
+                    translate_expr(e.tcase),
+                    translate_expr(e.fcase),
+                    e.type,
+                    e.srcinfo,
+                )
+            elif isinstance(e, E.Stride):
+                if e.name != buf_name:
+                    return e
+                buf = buf_name
+                dim = e.dim
+                typ = win_typ
+                while isinstance(typ, T.Window):
+                    buf = typ.src_buf
+                    src_dims = [
+                        d
+                        for d, w in enumerate(typ.idx)
+                        if isinstance(w, LoopIR.Interval)
+                    ]
+                    assert 0 <= dim < len(src_dims)
+                    dim = src_dims[dim]
+                    typ = type_env[buf]
+                return E.Stride(buf, dim, e.type, e.srcinfo)
+            else:
+                assert False, f"bad case: {type(e)}"
+
         def translate_set(es):
+            loc = [translate_expr(e) for e in es.loc]
+            pred = translate_expr(es.pred) if es.pred else None
             if es.buffer != buf_name:
-                return es
+                return E.effset(es.buffer, loc, es.names, pred, es.srcinfo)
             # otherwise, need to translate through the window
             #   Let `i` = es.loc
             #       `x` = es.buffer
@@ -1146,7 +1198,6 @@ class CheckBounds:
             #   k == 3
             # which means we can get the transformed locations
             # by simply adding the `lo` offsets from windowing operations
-            loc = es.loc
             buf = buf_name
             typ = win_typ
             while isinstance(typ, T.Window):
@@ -1171,13 +1222,18 @@ class CheckBounds:
                 assert loc_i == len(loc)
                 loc = new_loc
 
-            return E.effset(buf, loc, es.names, es.pred, es.srcinfo)
+            return E.effset(buf, loc, es.names, pred, es.srcinfo)
+
+        def translate_ce(ce):
+            value = translate_expr(ce.value) if ce.value else None
+            pred = translate_expr(ce.pred) if ce.pred else None
+            return E.config_eff(ce.config, ce.field, value, pred, ce.srcinfo)
 
         return E.effect(
             [translate_set(es) for es in eff.reads],
             [translate_set(es) for es in eff.writes],
             [translate_set(es) for es in eff.reduces],
-            eff.config_reads,
-            eff.config_writes,
+            [translate_ce(ce) for ce in eff.config_reads],
+            [translate_ce(ce) for ce in eff.config_writes],
             eff.srcinfo,
         )

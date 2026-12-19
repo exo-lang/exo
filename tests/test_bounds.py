@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from exo import proc, DRAM
+from exo import proc, config, DRAM
 from exo.libs.externs import sin
 from exo.libs.memories import GEMM_SCRATCH
 from exo.stdlib.scheduling import SchedulingError
@@ -530,3 +530,294 @@ def test_partial_eval_bounds():
     @proc
     def bar(A: f32[10, 20]):
         foo(A)
+
+
+def test_branch_stride1():
+    @proc
+    def bar(B: [i8][3, 4], res: f32):
+        if stride(B, 0) == 8:
+            res = 1.0
+
+    @proc
+    def foo(A: i8[3, 4], res: f32):
+        bar(A[:, :], res)
+
+
+def test_branch_stride2():
+    @proc
+    def bar(B: [i8][3, 4], res: f32):
+        if stride(B, 0) == 8:
+            res = 1.0
+        else:
+            res = 2.0
+
+    @proc
+    def foo_tensor(A: i8[3, 4], res: f32):
+        bar(A, res)
+
+    @proc
+    def foo_winstmt(A: i8[3, 4], res: f32):
+        w = A[:, :]
+        bar(w, res)
+
+
+def test_branch_stride3():
+    @proc
+    def bar(s: stride, res: f32):
+        if s == 8:
+            res = 1.0
+        else:
+            res = 2.0
+
+    @proc
+    def foo(A: i8[3, 4], res: f32):
+        w = A[1, :]
+        bar(stride(A, 0), res)
+        bar(stride(w, 0), res)
+
+
+def test_branch_stride_window_2d_bounds():
+    @proc
+    def bar_eq8(B: [i8][3, 4], out: [f32][4]):
+        if stride(B, 0) == 8:
+            out[3] = 1.0
+
+    @proc
+    def bar_eq4(B: [i8][3, 4], out: [f32][4]):
+        if stride(B, 0) == 4:
+            out[3] = 1.0
+
+    # A is i8[3, 4], so stride(A, 0) == 4.
+    # stride(B, 0) == 8 is unreachable -> out[3] (res[5]) never executes.
+    @proc
+    def foo_ok(A: i8[3, 4], res: f32[4]):
+        bar_eq8(A[:, :], res[2:6])
+
+    # stride(B, 0) == 4 is true -> out[3] (res[5]) is out-of-bounds on res[4].
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_bad(A: i8[3, 4], res: f32[4]):
+            bar_eq4(A[:, :], res[2:6])
+
+    # Test else-branch negation on stride equality
+    @proc
+    def bar_else_on_neq4(B: [i8][3, 4], out: [f32][4]):
+        if stride(B, 0) == 4:
+            out[0] = 1.0
+        else:
+            out[3] = 2.0
+
+    @proc
+    def bar_else_on_neq8(B: [i8][3, 4], out: [f32][4]):
+        if stride(B, 0) == 8:
+            out[0] = 1.0
+        else:
+            out[3] = 2.0
+
+    # stride(A, 0) == 4 -> else branch is unreachable -> valid
+    @proc
+    def foo_else_ok(A: i8[3, 4], res: f32[4]):
+        bar_else_on_neq4(A[:, :], res[2:6])
+
+    # stride(A, 0) == 4 != 8 -> else branch is taken -> out[3] (res[5]) is OOB
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_else_bad(A: i8[3, 4], res: f32[4]):
+            bar_else_on_neq8(A[:, :], res[2:6])
+
+
+def test_branch_stride_sliced_window_bounds():
+    @proc
+    def row_eq4(r: [i8][4], out: [f32][4]):
+        if stride(r, 0) == 4:
+            out[3] = 1.0
+
+    @proc
+    def row_eq1(r: [i8][4], out: [f32][4]):
+        if stride(r, 0) == 1:
+            out[3] = 1.0
+
+    @proc
+    def col_eq1(c: [i8][3], out: [f32][4]):
+        if stride(c, 0) == 1:
+            out[3] = 1.0
+
+    @proc
+    def col_eq4(c: [i8][3], out: [f32][4]):
+        if stride(c, 0) == 4:
+            out[3] = 1.0
+
+    # A[1, :] point-slices dim 0 and keeps dim 1 (stride 1).
+    # A[:, 2] keeps dim 0 (stride 4) and point-slices dim 1.
+    @proc
+    def foo_ok(A: i8[3, 4], res: f32[4]):
+        row_eq4(A[1, :], res[2:6])
+        col_eq1(A[:, 2], res[2:6])
+
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_row_bad(A: i8[3, 4], res: f32[4]):
+            row_eq1(A[1, :], res[2:6])
+
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_col_bad(A: i8[3, 4], res: f32[4]):
+            col_eq4(A[:, 2], res[2:6])
+
+
+def test_branch_stride_nested_windows_bounds():
+    @proc
+    def vec_eq12(v: [i8][4], out: [f32][4]):
+        if stride(v, 0) == 12:
+            out[3] = 1.0
+
+    @proc
+    def vec_eq1(v: [i8][4], out: [f32][4]):
+        if stride(v, 0) == 1:
+            out[3] = 1.0
+
+    @proc
+    def col_eq4(c: [i8][3], out: [f32][4]):
+        if stride(c, 0) == 4:
+            out[3] = 1.0
+
+    # A: i8[2, 3, 4] has strides (12, 4, 1).
+    # w = A[0, :, :] has strides (4, 1).
+    # w[1, :] has stride 1; w[:, 2] has stride 4.
+    @proc
+    def foo_nested_ok(A: i8[2, 3, 4], res: f32[4]):
+        w = A[0, :, :]
+        r = w[1, :]
+        vec_eq12(w[1, :], res[2:6])
+        vec_eq12(r, res[2:6])
+
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_nested_expr_bad(A: i8[2, 3, 4], res: f32[4]):
+            w = A[0, :, :]
+            vec_eq1(w[1, :], res[2:6])
+
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_nested_winstmt_bad(A: i8[2, 3, 4], res: f32[4]):
+            w = A[0, :, :]
+            r = w[1, :]
+            vec_eq1(r, res[2:6])
+
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_nested_col_bad(A: i8[2, 3, 4], res: f32[4]):
+            w = A[0, :, :]
+            col_eq4(w[:, 2], res[2:6])
+
+    # Local WindowStmt inside callee
+    @proc
+    def callee_with_subwin_eq4(B: [i8][3, 4], out: [f32][4]):
+        sub = B[1, :]
+        if stride(sub, 0) == 4:
+            out[3] = 1.0
+
+    @proc
+    def callee_with_subwin_eq1(B: [i8][3, 4], out: [f32][4]):
+        sub = B[1, :]
+        if stride(sub, 0) == 1:
+            out[3] = 1.0
+
+    @proc
+    def foo_callee_subwin_ok(A: i8[3, 4], res: f32[4]):
+        callee_with_subwin_eq4(A[:, :], res[2:6])
+
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def foo_callee_subwin_bad(A: i8[3, 4], res: f32[4]):
+            callee_with_subwin_eq1(A[:, :], res[2:6])
+
+
+def test_branch_stride_config_and_index():
+    @config
+    class StrideCfg:
+        idx: index
+        s: stride
+
+    @proc
+    def set_idx_on_eq8(B: [i8][3, 4]):
+        if stride(B, 0) == 8:
+            StrideCfg.idx = 5
+
+    @proc
+    def set_idx_on_eq4(B: [i8][3, 4]):
+        if stride(B, 0) == 4:
+            StrideCfg.idx = 5
+
+    # Warning: `mid_*` has `res: f32[6]` so `mid_*` itself is valid for all B,
+    # while `out: [f32][4]` receives `res_caller[2:6]` or `StrideCfg.idx` indexes
+    # into a windowed buffer!
+    @proc
+    def mid_eq8(M: [i8][3, 4], out: [f32][6]):
+        StrideCfg.idx = 0
+        set_idx_on_eq8(M)
+        if 0 <= StrideCfg.idx and StrideCfg.idx < 6:
+            out[StrideCfg.idx] = 1.0
+
+    @proc
+    def mid_eq4(M: [i8][3, 4], out: [f32][6]):
+        StrideCfg.idx = 0
+        set_idx_on_eq4(M)
+        if 0 <= StrideCfg.idx and StrideCfg.idx < 6:
+            out[StrideCfg.idx] = 1.0
+
+    # A: i8[2, 3, 4] -> A[1, :, :] has dim-0 stride 4.
+    # For mid_eq8, StrideCfg.idx stays 0, so out[0] writes res[0] (in bounds of res[4]).
+    @proc
+    def top_idx_ok(A: i8[2, 3, 4], res: f32[4]):
+        mid_eq8(A[1, :, :], res[0:6])
+
+    # For mid_eq4, StrideCfg.idx becomes 5, so out[5] writes res[5] (OOB on res[4]).
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def top_idx_bad(A: i8[2, 3, 4], res: f32[4]):
+            mid_eq4(A[1, :, :], res[0:6])
+
+    # Test translating E.Stride in config_writes value
+    @proc
+    def record_stride(B: [i8][4]):
+        StrideCfg.s = stride(B, 0)
+
+    @proc
+    def top_cfg_stride_ok(A: i8[3, 4], res: f32[4]):
+        record_stride(A[1, :])
+        if StrideCfg.s == 4:
+            res[0] = 1.0
+
+    @proc
+    def write_on_cfg_s_eq4(out: [f32][4]):
+        if StrideCfg.s == 4:
+            out[3] = 1.0
+
+    @proc
+    def write_on_cfg_s_eq1(out: [f32][4]):
+        if StrideCfg.s == 1:
+            out[3] = 1.0
+
+    # A[1, :] has stride 1 != 4 -> write_on_cfg_s_eq4 does not execute
+    @proc
+    def top_cfg_val_ok(A: i8[3, 4], res: f32[4]):
+        record_stride(A[1, :])
+        write_on_cfg_s_eq4(res[2:6])
+
+    # A[1, :] has stride 1 == 1 -> write_on_cfg_s_eq1 writes res[5] (OOB)
+    with pytest.raises(TypeError, match="res is written out-of-bounds"):
+
+        @proc
+        def top_cfg_val_bad(A: i8[3, 4], res: f32[4]):
+            record_stride(A[1, :])
+            write_on_cfg_s_eq1(res[2:6])
