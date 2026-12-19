@@ -645,6 +645,130 @@ def tile_loops_bottom_up(proc, loop, tiles):
     return proc
 
 
+@dataclass(frozen=True)
+class _Bound:
+    sym: str | None
+    offset: int = 0
+
+    def __str__(self) -> str:
+        if self.sym is None:
+            return f"{self.offset}"
+        if self.offset == 0:
+            return self.sym
+        if self.offset > 0:
+            return f"({self.sym}) + {self.offset}"
+        return f"({self.sym}) - {-self.offset}"
+
+    def __add__(self, other: _Bound | int) -> _Bound:
+        if isinstance(other, int):
+            return _Bound(self.sym, self.offset + other)
+        offset = self.offset + other.offset
+        if self.sym is None:
+            sym = other.sym
+        elif other.sym is None:
+            sym = self.sym
+        else:
+            sym = f"({self.sym}) + ({other.sym})"
+        return _Bound(sym, offset)
+
+    def __neg__(self) -> _Bound:
+        sym = None if self.sym is None else f"-({self.sym})"
+        return _Bound(sym, -self.offset)
+
+    def __sub__(self, other: _Bound | int) -> _Bound:
+        if isinstance(other, int):
+            return _Bound(self.sym, self.offset - other)
+        offset = self.offset - other.offset
+        if self.sym is None and other.sym is None:
+            sym = None
+        elif other.sym is None:
+            sym = self.sym
+        elif self.sym is None:
+            sym = f"-({other.sym})"
+        else:
+            sym = f"({self.sym}) - ({other.sym})"
+        return _Bound(sym, offset)
+
+    def mul(self, coeff: int, coeff_on_left: bool = True) -> _Bound:
+        if coeff == 0:
+            return _Bound(None, 0)
+        if self.sym is None:
+            return _Bound(None, self.offset * coeff)
+        if coeff == 1:
+            sym = self.sym
+        elif coeff_on_left:
+            sym = f"({coeff}) * ({self.sym})"
+        else:
+            sym = f"({self.sym}) * ({coeff})"
+        return _Bound(sym, self.offset * coeff)
+
+    def __floordiv__(self, divisor: int) -> _Bound:
+        if self.sym is None:
+            return _Bound(None, self.offset // divisor)
+        return _Bound(f"({self}) / ({divisor})", 0)
+
+
+@dataclass(frozen=True)
+class _Range:
+    lo: _Bound
+    hi: _Bound
+    is_point: bool = False
+
+    def __add__(self, other: _Range) -> _Range:
+        return _Range(
+            self.lo + other.lo,
+            self.hi + other.hi,
+            is_point=self.is_point and other.is_point,
+        )
+
+    def __sub__(self, other: _Range) -> _Range:
+        return _Range(
+            self.lo - other.hi,
+            self.hi - other.lo,
+            is_point=self.is_point and other.is_point,
+        )
+
+    def __neg__(self) -> _Range:
+        return _Range(-self.hi, -self.lo, is_point=self.is_point)
+
+    def mul(self, coeff: int, coeff_on_left: bool = True) -> _Range:
+        if coeff == 0:
+            zero = _Bound(None, 0)
+            return _Range(zero, zero, is_point=True)
+        lo = self.lo.mul(coeff, coeff_on_left=coeff_on_left)
+        hi = self.hi.mul(coeff, coeff_on_left=coeff_on_left)
+        if coeff < 0:
+            lo, hi = hi, lo
+        return _Range(lo, hi, is_point=self.is_point)
+
+    def __floordiv__(self, divisor: int) -> _Range:
+        return _Range(
+            self.lo // divisor,
+            self.hi // divisor,
+            is_point=self.is_point,
+        )
+
+    def __mod__(self, modulus: int) -> _Range:
+        if self.is_point:
+            if self.lo.sym is None:
+                pt = _Bound(None, self.lo.offset % modulus)
+            else:
+                pt = _Bound(f"({self.lo}) % ({modulus})", 0)
+            return _Range(pt, pt, is_point=True)
+        if (
+            self.lo.sym is None
+            and self.hi.sym is None
+            and self.lo.offset <= self.hi.offset
+            and self.lo.offset // modulus == self.hi.offset // modulus
+        ):
+            return _Range(
+                _Bound(None, self.lo.offset % modulus),
+                _Bound(None, self.hi.offset % modulus),
+                is_point=False,
+            )
+        return _Range(_Bound(None, 0), _Bound(None, modulus - 1), is_point=False)
+
+
 def auto_stage_mem(proc, block, buff, new_buff_name=None, accum=False, rc=False):
     if new_buff_name is None:
         new_buff_name = next(get_unique_names(proc))
@@ -655,62 +779,93 @@ def auto_stage_mem(proc, block, buff, new_buff_name=None, accum=False, rc=False)
 
     block_nodes = list(lrn(proc, block))
     block_loops = list(filter(lambda s: is_loop(proc, s), block_nodes))
-    block_accesses = filter(
-        lambda s: is_access(proc, s) and s.name() == buff, block_nodes
+    block_accesses = list(
+        filter(lambda s: is_access(proc, s) and s.name() == buff, block_nodes)
     )
 
-    def eval_rng(expr, env):
+    def eval_rng(expr, env) -> _Range:
         expr = proc.forward(expr)
         if is_binop(proc, expr):
-            lhs_rng = eval_rng(expr.lhs(), env)
-            rhs_rng = eval_rng(expr.rhs(), env)
-            join = lambda l, op, r: f"({l}) {op} ({r})"
-            rng_l = join(lhs_rng[0], expr.op(), rhs_rng[0])
-            rng_r = join(lhs_rng[1], expr.op(), rhs_rng[1])
-            if is_add(proc, expr) or is_sub(proc, expr):
-                return (rng_l, rng_r)
-            else:
-                rng = (rng_l, rng_r)
-                if is_literal(proc, expr.rhs()):
-                    if expr.rhs().value() < 0:
-                        rng = rng[::-1]
-                elif is_literal(proc, expr.lhs()):
-                    if expr.lhs().value() < 0:
-                        rng = rng[::-1]
+            if is_add(proc, expr):
+                return eval_rng(expr.lhs(), env) + eval_rng(expr.rhs(), env)
+            elif is_sub(proc, expr):
+                return eval_rng(expr.lhs(), env) - eval_rng(expr.rhs(), env)
+            elif is_mul(proc, expr):
+                if is_literal(proc, expr.lhs()):
+                    return eval_rng(expr.rhs(), env).mul(
+                        expr.lhs().value(), coeff_on_left=True
+                    )
+                elif is_literal(proc, expr.rhs()):
+                    return eval_rng(expr.lhs(), env).mul(
+                        expr.rhs().value(), coeff_on_left=False
+                    )
                 else:
-                    assert False, "Unreachable case"
-                return rng
+                    raise SchedulingError(
+                        "Cannot evaluate non-literal constant multiplication in "
+                        "auto_stage_mem; try calling simplify on the procedure first."
+                    )
+            elif is_div(proc, expr):
+                if is_literal(proc, expr.rhs()) and expr.rhs().value() > 0:
+                    return eval_rng(expr.lhs(), env) // expr.rhs().value()
+                raise SchedulingError(
+                    "Cannot evaluate division by non-positive or non-literal "
+                    "divisor in auto_stage_mem; try calling simplify on the procedure first."
+                )
+            elif is_mod(proc, expr):
+                if is_literal(proc, expr.rhs()) and expr.rhs().value() > 0:
+                    return eval_rng(expr.lhs(), env) % expr.rhs().value()
+                raise SchedulingError(
+                    "Cannot evaluate modulo by non-positive or non-literal "
+                    "divisor in auto_stage_mem; try calling simplify on the procedure first."
+                )
+            else:
+                raise SchedulingError(
+                    f"Unsupported binary operator '{expr.op()}' in auto_stage_mem."
+                )
         elif is_unary_minus(proc, expr):
-            rng = eval_rng(expr.arg(), env)
-            return (f"-({rng[1]})", f"-({rng[0]})")
+            return -eval_rng(expr.arg(), env)
         elif is_read(proc, expr):
             if expr.name() in env:
                 return env[expr.name()]
-            else:
-                read = f"{expr.name()}"
-                return (read, read)
+            pt = _Bound(f"{expr.name()}", 0)
+            return _Range(pt, pt, is_point=True)
         elif is_literal(proc, expr):
-            val = f"{expr.value()}"
-            return (val, val)
+            val = expr.value()
+            if not isinstance(val, int) or isinstance(val, bool):
+                raise SchedulingError(
+                    f"Expected integer literal in index expression, got {val!r}."
+                )
+            pt = _Bound(None, val)
+            return _Range(pt, pt, is_point=True)
         else:
-            assert False, "Unreachable case"
+            raise SchedulingError(
+                f"Unsupported expression of type {type(expr).__name__} in "
+                "auto_stage_mem; try calling simplify on the procedure first "
+                "or use stage_mem directly."
+            )
 
     def get_window(cursor):
         parents = get_parents(proc, cursor)
-        my_loops = list(filter(lambda s: s in block_loops, parents))
-        my_loops = my_loops[::-1]
+        my_loops = [s for s in parents if s in block_loops][::-1]
         env = {}
         for loop in my_loops:
             lo_rng = eval_rng(loop.lo(), env)
             hi_rng = eval_rng(loop.hi(), env)
-            env[loop.name()] = (lo_rng[0], hi_rng[1])
-        window = tuple(eval_rng(idx, env) for idx in cursor.idx())
-        return window
+            lo_bound = lo_rng.lo
+            hi_bound = hi_rng.hi - 1
+            if (
+                lo_bound.sym is None
+                and hi_bound.sym is None
+                and lo_bound.offset > hi_bound.offset
+            ):
+                return None
+            env[loop.name()] = _Range(lo_bound, hi_bound, is_point=False)
+        return tuple(eval_rng(idx, env) for idx in cursor.idx())
 
     def window_to_str(window):
         def get_dim_win(dim):
-            if dim[0] == dim[1]:
-                return dim[0]
+            if isinstance(dim, str):
+                return dim
             return f"{dim[0]}:{dim[1]}"
 
         dims = [get_dim_win(i) for i in window]
@@ -718,10 +873,24 @@ def auto_stage_mem(proc, block, buff, new_buff_name=None, accum=False, rc=False)
         window = f"{buff}[{window}]" if window else buff
         return window
 
-    def my_stage_mem(proc, window):
-        window = window_to_str(window)
-        return attempt(stage_mem, errs=(SchedulingError,))(
-            proc, block, window, new_buff_name, accum, rs=True
+    def order_candidates(bounds, descending=False):
+        by_sym = {}
+        for b in bounds:
+            by_sym.setdefault(b.sym, set()).add(b.offset)
+        result = []
+        for sym, offsets in by_sym.items():
+            for off in sorted(offsets, reverse=descending):
+                s = str(_Bound(sym, off))
+                if s not in result:
+                    result.append(s)
+        return result
+
+    def staged_block_unstaged_count(new_proc):
+        staged_blk = new_proc.forward(block[0]).as_block().expand(0, len(block) - 1)
+        return sum(
+            1
+            for s in lrn(new_proc, staged_blk)
+            if is_access(new_proc, s) and s.name() == buff
         )
 
     declaration = get_declaration(proc, block[0], buff)
@@ -729,32 +898,76 @@ def auto_stage_mem(proc, block, buff, new_buff_name=None, accum=False, rc=False)
         return stage_mem(proc, block, buff, new_buff_name, accum)
 
     # Start with the window as the entire buffer
-    buff_window = [["0", eval_rng(dim, {})[0]] for dim in declaration.shape()]
+    full_window = [["0", str(eval_rng(dim, {}).lo)] for dim in declaration.shape()]
+    buff_window = [list(dim) for dim in full_window]
 
-    # Get the window per access
-    accessess_windows = [get_window(access) for access in block_accesses]
+    # Get the window per access (skipping accesses inside statically empty loops)
+    accesses_windows = [
+        w for access in block_accesses if (w := get_window(access)) is not None
+    ]
 
-    # Prune the candidates for each dim x side
-    candidates = [(set(), set()) for i in buff_window]
-    for access_window in accessess_windows:
-        for i, dim in enumerate(access_window):
-            for side in range(2):
-                candidates[i][side].add(dim[side])
-                candidates[i][side].add(dim[side])
+    baseline_unstaged = None
+
+    def my_stage_mem(window):
+        nonlocal baseline_unstaged
+        if baseline_unstaged is None:
+            base_proc, base_ok = attempt(stage_mem, errs=(SchedulingError,))(
+                proc,
+                block,
+                window_to_str(full_window),
+                new_buff_name,
+                accum,
+                rs=True,
+            )
+            baseline_unstaged = (
+                staged_block_unstaged_count(base_proc) if base_ok else None
+            )
+
+        new_proc, success = attempt(stage_mem, errs=(SchedulingError,))(
+            proc, block, window_to_str(window), new_buff_name, accum, rs=True
+        )
+        if not success:
+            return False
+        if baseline_unstaged is not None:
+            return staged_block_unstaged_count(new_proc) <= baseline_unstaged
+        return True
 
     # Tighten each dimension and side of the buffer window
-    for i, dim in enumerate(buff_window):
-        for side in range(0, 2):
-            # Prune
-            if len(candidates[i][side]) == 1:
-                dim[side] = next(iter(candidates[i][side]))
-                continue
-            for candidate in candidates[i][side]:
-                old_side = dim[side]
-                dim[side] = candidate
-                new_proc, success = my_stage_mem(proc, buff_window)
-                if not success:
-                    dim[side] = old_side
+    if accesses_windows:
+        for i in range(len(buff_window)):
+            dim_ranges = [w[i] for w in accesses_windows]
+
+            if all(r.is_point for r in dim_ranges):
+                pts = list(dict.fromkeys(str(r.lo) for r in dim_ranges))
+                if len(pts) == 1:
+                    buff_window[i] = pts[0]
+                    continue
+                matched_pt = None
+                for pt in pts:
+                    old_dim = buff_window[i]
+                    buff_window[i] = pt
+                    if my_stage_mem(buff_window):
+                        matched_pt = pt
+                        break
+                    buff_window[i] = old_dim
+                if matched_pt is not None:
+                    continue
+
+            side_candidates = (
+                order_candidates([r.lo for r in dim_ranges], descending=False),
+                order_candidates([r.hi + 1 for r in dim_ranges], descending=True),
+            )
+            for side in range(2):
+                cands = side_candidates[side]
+                if len(cands) == 1:
+                    buff_window[i][side] = cands[0]
+                    continue
+                for candidate in cands:
+                    old_side = buff_window[i][side]
+                    buff_window[i][side] = candidate
+                    if not my_stage_mem(buff_window):
+                        buff_window[i][side] = old_side
+
     window = window_to_str(buff_window)
     return stage_mem_(proc, block, window, new_buff_name, accum, rc=rc)
 

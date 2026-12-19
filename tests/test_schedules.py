@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from exo import ParseFragmentError, proc, DRAM, Procedure, config
 from exo.libs.memories import GEMM_SCRATCH
 from exo.stdlib.scheduling import *
+from exo.stdlib.stdlib import auto_stage_mem
 from exo.platforms.x86 import *
 from exo.API_types import *
 
@@ -4745,3 +4747,220 @@ def test_reorder_stmts_window1():
 
     with pytest.raises(SchedulingError, match="do not commute"):
         reorder_stmts(foo, foo.find("t[_] = 1.0").expand(0, 1))
+
+
+def test_auto_stage_mem_tiled_affine(compiler):
+    @proc
+    def matmul_tiled(
+        M: size,
+        K: size,
+        A: f32[M, K],
+        B: f32[K, 16],
+        C: f32[M, 16],
+    ):
+        for k in seq(0, K):
+            for i in seq(0, M):
+                C_reg: f32[4, 4]
+                for jo in seq(0, 4):
+                    for ji in seq(0, 4):
+                        C_reg[jo, ji] = C[i, ji + 4 * jo]
+                for jo in seq(0, 4):
+                    for ji in seq(0, 4):
+                        C_reg[jo, ji] += A[i, k] * B[k, ji + 4 * jo]
+                for jo in seq(0, 4):
+                    for ji in seq(0, 4):
+                        C[i, ji + 4 * jo] = C_reg[jo, ji]
+
+    staged = auto_stage_mem(matmul_tiled, matmul_tiled.find_loop("i"), "B", "B_reg")
+    assert "if " not in str(staged)
+    simplified = simplify(staged)
+    assert "B_reg: f32[16] @ DRAM" in str(simplified)
+    assert "if " not in str(simplified)
+
+    fn = compiler.compile(simplified)
+    M, K = 5, 7
+    rng = np.random.default_rng(42)
+    A = rng.standard_normal((M, K), dtype=np.float32)
+    B = rng.standard_normal((K, 16), dtype=np.float32)
+    C_init = rng.standard_normal((M, 16), dtype=np.float32)
+    C = C_init.copy()
+    fn(None, M, K, A, B, C)
+    np.testing.assert_allclose(C, C_init + A @ B, rtol=1e-5, atol=1e-5)
+
+    @proc
+    def copy_symbolic_tiled(N: size, A: f32[4 * N], B: f32[N, 4]):
+        for jo in seq(0, N):
+            for ji in seq(0, 4):
+                B[jo, ji] = A[ji + 4 * jo]
+
+    staged_sym = auto_stage_mem(
+        copy_symbolic_tiled, copy_symbolic_tiled.find_loop("jo"), "A", "A_reg"
+    )
+    assert "if " not in str(staged_sym)
+    assert "A_reg: f32[4 * N] @ DRAM" in str(simplify(staged_sym))
+
+
+def test_auto_stage_mem_subtraction(compiler):
+    @proc
+    def rev_tail(N: size, A: f32[N], B: f32[4]):
+        assert N >= 4
+        for i in seq(0, 4):
+            B[i] = A[N - 1 - i]
+
+    staged_rev = auto_stage_mem(rev_tail, rev_tail.find_loop("i"), "A", "A_reg")
+    assert "if " not in str(staged_rev)
+    simplified_rev = simplify(staged_rev)
+    assert "A_reg: f32[4] @ DRAM" in str(simplified_rev)
+
+    fn_rev = compiler.compile(simplified_rev)
+    A = np.arange(10, dtype=np.float32)
+    B = np.zeros(4, dtype=np.float32)
+    fn_rev(None, 10, A, B)
+    np.testing.assert_allclose(B, np.array([9.0, 8.0, 7.0, 6.0], dtype=np.float32))
+
+    @proc
+    def diff_loops(A: f32[7], B: f32[4, 4]):
+        for i in seq(0, 4):
+            for j in seq(0, 4):
+                B[i, j] = A[3 + i - j]
+
+    staged_diff = auto_stage_mem(diff_loops, diff_loops.find_loop("i"), "A", "A_reg")
+    assert "if " not in str(staged_diff)
+    simplified_diff = simplify(staged_diff)
+    assert "A_reg: f32[7] @ DRAM" in str(simplified_diff)
+
+    @proc
+    def diff_loops_guarded(A: f32[4], B: f32[4, 4]):
+        for i in seq(0, 4):
+            for j in seq(0, 4):
+                if i - j >= 0:
+                    B[i, j] = A[i - j]
+
+    staged_guarded = simplify(
+        auto_stage_mem(
+            diff_loops_guarded, diff_loops_guarded.find_loop("i"), "A", "A_reg"
+        )
+    )
+    assert "A_reg: f32[7] @ DRAM" in str(staged_guarded)
+
+
+def test_auto_stage_mem_negative_multiplier(compiler):
+    @proc
+    def neg_tiled(A: f32[16], B: f32[4, 4]):
+        for jo in seq(0, 4):
+            for ji in seq(0, 4):
+                B[jo, ji] = A[12 - 4 * jo + ji]
+
+    staged = auto_stage_mem(neg_tiled, neg_tiled.find_loop("jo"), "A", "A_reg")
+    assert "if " not in str(staged)
+    simplified = simplify(staged)
+    assert "A_reg: f32[16] @ DRAM" in str(simplified)
+
+    fn = compiler.compile(simplified)
+    A = np.arange(16, dtype=np.float32)
+    B = np.zeros((4, 4), dtype=np.float32)
+    fn(None, A, B)
+    expected = np.array(
+        [[A[12 - 4 * jo + ji] for ji in range(4)] for jo in range(4)],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(B, expected)
+
+    @proc
+    def neg_lit_mul(A: f32[4], B: f32[4]):
+        for i in seq(0, 4):
+            B[i] = A[3 + (-1) * i]
+
+    staged_neg_lit = auto_stage_mem(
+        neg_lit_mul, neg_lit_mul.find_loop("i"), "A", "A_reg"
+    )
+    assert "if " not in str(staged_neg_lit)
+    assert "A_reg: f32[4] @ DRAM" in str(simplify(staged_neg_lit))
+
+    @proc
+    def unary_minus_idx(A: f32[4], B: f32[4]):
+        for i in seq(0, 4):
+            B[i] = A[3 + (-i)]
+
+    staged_uminus = auto_stage_mem(
+        unary_minus_idx, unary_minus_idx.find_loop("i"), "A", "A_reg"
+    )
+    assert "if " not in str(staged_uminus)
+    assert "A_reg: f32[4] @ DRAM" in str(simplify(staged_uminus))
+
+
+def test_auto_stage_mem_div_mod(compiler):
+    @proc
+    def div_mod_proc(A: f32[4], B: f32[15], C: f32[16]):
+        for i in seq(0, 15):
+            B[i] = A[i / 4]
+        for j in seq(0, 16):
+            C[j] = A[j % 4]
+
+    p = auto_stage_mem(div_mod_proc, div_mod_proc.find_loop("i"), "A", "A_div")
+    p = auto_stage_mem(p, p.find_loop("j"), "A", "A_mod")
+    assert "if " not in str(p)
+    p = simplify(p)
+    assert "A_div: f32[4] @ DRAM" in str(p)
+    assert "A_mod: f32[4] @ DRAM" in str(p)
+
+    fn = compiler.compile(p)
+    A = np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32)
+    B = np.zeros(15, dtype=np.float32)
+    C = np.zeros(16, dtype=np.float32)
+    fn(None, A, B, C)
+    np.testing.assert_allclose(B, np.array([A[i // 4] for i in range(15)]))
+    np.testing.assert_allclose(C, np.array([A[j % 4] for j in range(16)]))
+
+
+def test_auto_stage_mem_multi_access():
+    @proc
+    def two_points(A: f32[8], B: f32[1]):
+        B[0] = A[0] + A[1]
+
+    p_pts = simplify(auto_stage_mem(two_points, two_points.body(), "A", "A_reg"))
+    assert "A_reg: f32[2] @ DRAM" in str(p_pts)
+    assert "B[0] = A_reg[0] + A_reg[1]" in str(p_pts)
+
+    @proc
+    def two_disjoint_slices(A: f32[16], B: f32[4]):
+        for i in seq(0, 4):
+            B[i] = A[i + 2] + A[i + 6]
+
+    p_disjoint = simplify(
+        auto_stage_mem(
+            two_disjoint_slices, two_disjoint_slices.find_loop("i"), "A", "A_reg"
+        )
+    )
+    assert "A_reg: f32[8] @ DRAM" in str(p_disjoint)
+    assert "B[i] = A_reg[i] + A_reg[4 + i]" in str(p_disjoint)
+
+
+def test_auto_stage_mem_errors():
+    @proc
+    def non_lit_mul(A: f32[16], B: f32[4]):
+        for i in seq(0, 4):
+            B[i] = A[(2 + 2) * i]
+
+    with pytest.raises(SchedulingError, match="simplify"):
+        auto_stage_mem(non_lit_mul, non_lit_mul.find_loop("i"), "A", "A_reg")
+
+    # After simplify, constant folding produces 4 * i and auto_stage_mem succeeds.
+    simplified = simplify(non_lit_mul)
+    staged = simplify(
+        auto_stage_mem(simplified, simplified.find_loop("i"), "A", "A_reg")
+    )
+    assert "A_reg: f32[13] @ DRAM" in str(staged)
+
+    @config
+    class IdxCfg:
+        offset: index
+
+    @proc
+    def cfg_idx(A: f32[16], B: f32[4]):
+        for i in seq(0, 4):
+            if i + IdxCfg.offset >= 0 and i + IdxCfg.offset < 16:
+                B[i] = A[i + IdxCfg.offset]
+
+    with pytest.raises(SchedulingError, match="simplify"):
+        auto_stage_mem(cfg_idx, cfg_idx.find_loop("i"), "A", "A_reg")
